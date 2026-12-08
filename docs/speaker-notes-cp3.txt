@@ -152,15 +152,17 @@ DIEGO:
 STEP 4   Uncertified guide is rejected                                  [0:40]
 --------------------------------------------------------------------------------
 Role: Staff.  Click: Staff tools, "Assign a guide to a trip", guide Luis
-Ramirez, trip 23 Death Valley, "Assign".
+Ramirez, trip 23 Death Valley, "Assign". Then guide Jordan Blake, "Assign",
+then "Remove".
 SQL features: INSERT (trip_guides), trigger with subquery over
-guide_certifications, error (409).
+guide_certifications, error (409), DELETE (trip_guides).
 
 CAMERON:
   "Death Valley requires Wilderness First Responder. Luis Ramirez has no
    WFR. I click Assign and the database rejects it. The API returns a 409
    with the trigger's message. The rule is in the database, so it holds
-   for any client."
+   for any client. Jordan Blake has a current WFR, so he goes on. Remove
+   takes him off again, and that one is a real DELETE."
 
 
 --------------------------------------------------------------------------------

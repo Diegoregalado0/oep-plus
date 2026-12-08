@@ -449,6 +449,7 @@ tr:last-child td { border-bottom: none; }
               <option value="trainee">trainee</option>
             </select>
             <button id="assignGuide">Assign</button>
+            <button id="removeGuide">Remove</button>
           </div>
         </fieldset>
 
@@ -1066,6 +1067,9 @@ function fillSelects() {
 el('assignGuide').onclick = () => api('POST', `/trips/${el('agTrip').value}/guides`,
   { guide_id: Number(el('agGuide').value), role: el('agRole').value },
   { as: { role: 'staff' } }).then(loadTrips);
+
+el('removeGuide').onclick = () => api('DELETE', `/trips/${el('agTrip').value}/guides/${el('agGuide').value}`,
+  undefined, { as: { role: 'staff' } }).then(loadTrips);
 
 el('reserveEq').onclick = () => api('POST', `/trips/${el('eqTrip').value}/equipment`,
   { equipment_id: Number(el('eqItem').value), quantity: Number(el('eqQty').value) },

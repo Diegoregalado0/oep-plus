@@ -135,7 +135,7 @@ bullets(slide("Demo: one day at the OEP office"), [
     ("1. Dashboard: capacity and waitlists (view, JOIN, COUNT)", 0),
     ("2. Member joins the waitlist for the full Badger Pass trip (INSERT)", 0),
     ("3. Member cancels and the waitlist promotes (DELETE request, UPDATE)", 0),
-    ("4. Uncertified guide assigned to Death Valley, rejected (INSERT, trigger)", 0),
+    ("4. Uncertified guide rejected, certified one assigned then removed (INSERT, DELETE)", 0),
     ("5. Too many tents requested for Henry Cowell, refused (SUM over dates)", 0),
     ("6. Run the meeting sweep: no-shows, promotions (UPDATE, transaction)", 0),
     ("7. Revenue and member history (GROUP BY, SUM)", 0),
