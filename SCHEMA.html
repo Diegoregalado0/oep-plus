@@ -26,13 +26,15 @@
 <body>
 
 <h1>OEP+ Database Schema</h1>
-<p class="sub">UC Merced Outdoor Experience Program. PostgreSQL 16, schema <b>oep</b>.
-9 tables, 8 views, 8 enum types.<br>
+<p class="sub">UC Merced Outdoor Experience Program. SQLite3, database file <b>oep.sqlite3</b>.
+9 tables, 8 views, 16 rule triggers.<br>
+Dates are 'YYYY-MM-DD' text, timestamps 'YYYY-MM-DD HH:MM:SS' text, booleans 0/1.<br>
 Key column: PK = primary key, FK = foreign key, U = unique.</p>
 
-<h2>1. Enum types</h2>
+<h2>1. Allowed values</h2>
+<p>SQLite has no enum types. Each list below is a TEXT column with a CHECK constraint.</p>
 <table>
-<thead><tr><th class="w1">Type</th><th>Values</th><th class="w1">Used by</th></tr></thead>
+<thead><tr><th class="w1">Value list</th><th>Values</th><th class="w1">Used by</th></tr></thead>
 <tbody>
 <tr><td>membership_type</td><td>student | faculty | staff | alumni | community</td><td>members</td></tr>
 <tr><td>membership_status</td><td>active | suspended | expired</td><td>members</td></tr>
@@ -51,15 +53,15 @@ Key column: PK = primary key, FK = foreign key, U = unique.</p>
 <table>
 <thead><tr><th class="w1">Column</th><th class="w2">Type</th><th class="w3">Null</th><th class="w4">Key</th><th>Default / constraint</th></tr></thead>
 <tbody>
-<tr><td>id</td><td>serial</td><td>no</td><td>PK</td><td></td></tr>
+<tr><td>id</td><td>integer</td><td>no</td><td>PK</td><td></td></tr>
 <tr><td>first_name</td><td>text</td><td>no</td><td></td><td>non-blank</td></tr>
 <tr><td>last_name</td><td>text</td><td>no</td><td></td><td>non-blank</td></tr>
 <tr><td>email</td><td>text</td><td>no</td><td>U</td><td>format-checked</td></tr>
 <tr><td>phone</td><td>text</td><td>yes</td><td></td><td></td></tr>
-<tr><td>membership_type</td><td>membership_type</td><td>no</td><td></td><td></td></tr>
-<tr><td>membership_status</td><td>membership_status</td><td>no</td><td></td><td>default 'active'</td></tr>
-<tr><td>joined_on</td><td>date</td><td>no</td><td></td><td>default CURRENT_DATE</td></tr>
-<tr><td>created_at</td><td>timestamptz</td><td>no</td><td></td><td>default now()</td></tr>
+<tr><td>membership_type</td><td>text</td><td>no</td><td></td><td></td></tr>
+<tr><td>membership_status</td><td>text</td><td>no</td><td></td><td>default 'active'</td></tr>
+<tr><td>joined_on</td><td>text</td><td>no</td><td></td><td>default date('now')</td></tr>
+<tr><td>created_at</td><td>text</td><td>no</td><td></td><td>default datetime('now')</td></tr>
 </tbody>
 </table>
 
@@ -67,14 +69,14 @@ Key column: PK = primary key, FK = foreign key, U = unique.</p>
 <table>
 <thead><tr><th class="w1">Column</th><th class="w2">Type</th><th class="w3">Null</th><th class="w4">Key</th><th>Default / constraint</th></tr></thead>
 <tbody>
-<tr><td>id</td><td>serial</td><td>no</td><td>PK</td><td></td></tr>
+<tr><td>id</td><td>integer</td><td>no</td><td>PK</td><td></td></tr>
 <tr><td>first_name</td><td>text</td><td>no</td><td></td><td>non-blank</td></tr>
 <tr><td>last_name</td><td>text</td><td>no</td><td></td><td>non-blank</td></tr>
 <tr><td>email</td><td>text</td><td>no</td><td>U</td><td></td></tr>
 <tr><td>phone</td><td>text</td><td>yes</td><td></td><td></td></tr>
-<tr><td>hired_on</td><td>date</td><td>no</td><td></td><td>default CURRENT_DATE</td></tr>
-<tr><td>active</td><td>boolean</td><td>no</td><td></td><td>default true</td></tr>
-<tr><td>created_at</td><td>timestamptz</td><td>no</td><td></td><td>default now()</td></tr>
+<tr><td>hired_on</td><td>text</td><td>no</td><td></td><td>default date('now')</td></tr>
+<tr><td>active</td><td>integer</td><td>no</td><td></td><td>0 or 1, default 1</td></tr>
+<tr><td>created_at</td><td>text</td><td>no</td><td></td><td>default datetime('now')</td></tr>
 </tbody>
 </table>
 
@@ -83,12 +85,12 @@ Key column: PK = primary key, FK = foreign key, U = unique.</p>
 <table>
 <thead><tr><th class="w1">Column</th><th class="w2">Type</th><th class="w3">Null</th><th class="w4">Key</th><th>Default / constraint</th></tr></thead>
 <tbody>
-<tr><td>id</td><td>serial</td><td>no</td><td>PK</td><td></td></tr>
+<tr><td>id</td><td>integer</td><td>no</td><td>PK</td><td></td></tr>
 <tr><td>code</td><td>text</td><td>no</td><td>U</td><td>WFR, SPI, AVY1</td></tr>
 <tr><td>name</td><td>text</td><td>no</td><td></td><td></td></tr>
 <tr><td>issuing_body</td><td>text</td><td>yes</td><td></td><td>NOLS, AMGA, ACA</td></tr>
 <tr><td>description</td><td>text</td><td>yes</td><td></td><td></td></tr>
-<tr><td>validity_months</td><td>int</td><td>yes</td><td></td><td>&gt; 0</td></tr>
+<tr><td>validity_months</td><td>integer</td><td>yes</td><td></td><td>&gt; 0</td></tr>
 </tbody>
 </table>
 
@@ -96,20 +98,20 @@ Key column: PK = primary key, FK = foreign key, U = unique.</p>
 <table>
 <thead><tr><th class="w1">Column</th><th class="w2">Type</th><th class="w3">Null</th><th class="w4">Key</th><th>Default / constraint</th></tr></thead>
 <tbody>
-<tr><td>id</td><td>serial</td><td>no</td><td>PK</td><td></td></tr>
+<tr><td>id</td><td>integer</td><td>no</td><td>PK</td><td></td></tr>
 <tr><td>name</td><td>text</td><td>no</td><td></td><td>non-blank</td></tr>
 <tr><td>destination</td><td>text</td><td>yes</td><td></td><td></td></tr>
 <tr><td>description</td><td>text</td><td>yes</td><td></td><td></td></tr>
-<tr><td>difficulty</td><td>difficulty_level</td><td>no</td><td></td><td></td></tr>
-<tr><td>start_date</td><td>date</td><td>no</td><td></td><td></td></tr>
-<tr><td>end_date</td><td>date</td><td>no</td><td></td><td>&gt;= start_date</td></tr>
-<tr><td>capacity</td><td>int</td><td>no</td><td></td><td>&gt; 0</td></tr>
-<tr><td>fee_cents</td><td>int</td><td>no</td><td></td><td>&gt;= 0, default 0</td></tr>
-<tr><td>required_certification_id</td><td>int</td><td>yes</td><td>FK</td><td>to certifications.id</td></tr>
-<tr><td>pre_trip_meeting_at</td><td>timestamptz</td><td>yes</td><td></td><td>null = no mandatory meeting</td></tr>
-<tr><td>meeting_processed_at</td><td>timestamptz</td><td>yes</td><td></td><td>set by the no-show sweep</td></tr>
-<tr><td>status</td><td>trip_status</td><td>no</td><td></td><td>default 'open'</td></tr>
-<tr><td>created_at</td><td>timestamptz</td><td>no</td><td></td><td>default now()</td></tr>
+<tr><td>difficulty</td><td>text</td><td>no</td><td></td><td></td></tr>
+<tr><td>start_date</td><td>text</td><td>no</td><td></td><td></td></tr>
+<tr><td>end_date</td><td>text</td><td>no</td><td></td><td>&gt;= start_date</td></tr>
+<tr><td>capacity</td><td>integer</td><td>no</td><td></td><td>&gt; 0</td></tr>
+<tr><td>fee_cents</td><td>integer</td><td>no</td><td></td><td>&gt;= 0, default 0</td></tr>
+<tr><td>required_certification_id</td><td>integer</td><td>yes</td><td>FK</td><td>to certifications.id</td></tr>
+<tr><td>pre_trip_meeting_at</td><td>text</td><td>yes</td><td></td><td>null = no mandatory meeting</td></tr>
+<tr><td>meeting_processed_at</td><td>text</td><td>yes</td><td></td><td>set by the no-show sweep</td></tr>
+<tr><td>status</td><td>text</td><td>no</td><td></td><td>default 'open'</td></tr>
+<tr><td>created_at</td><td>text</td><td>no</td><td></td><td>default datetime('now')</td></tr>
 </tbody>
 </table>
 
@@ -117,12 +119,12 @@ Key column: PK = primary key, FK = foreign key, U = unique.</p>
 <table>
 <thead><tr><th class="w1">Column</th><th class="w2">Type</th><th class="w3">Null</th><th class="w4">Key</th><th>Default / constraint</th></tr></thead>
 <tbody>
-<tr><td>id</td><td>serial</td><td>no</td><td>PK</td><td></td></tr>
+<tr><td>id</td><td>integer</td><td>no</td><td>PK</td><td></td></tr>
 <tr><td>name</td><td>text</td><td>no</td><td>U</td><td>unique together with category</td></tr>
 <tr><td>category</td><td>text</td><td>no</td><td>U</td><td>unique together with name</td></tr>
-<tr><td>total_quantity</td><td>int</td><td>no</td><td></td><td>&gt;= 0</td></tr>
-<tr><td>condition</td><td>equipment_condition</td><td>no</td><td></td><td>default 'good'</td></tr>
-<tr><td>purchased_on</td><td>date</td><td>yes</td><td></td><td></td></tr>
+<tr><td>total_quantity</td><td>integer</td><td>no</td><td></td><td>&gt;= 0</td></tr>
+<tr><td>condition</td><td>text</td><td>no</td><td></td><td>default 'good'</td></tr>
+<tr><td>purchased_on</td><td>text</td><td>yes</td><td></td><td></td></tr>
 <tr><td>notes</td><td>text</td><td>yes</td><td></td><td></td></tr>
 </tbody>
 </table>
@@ -132,17 +134,17 @@ Key column: PK = primary key, FK = foreign key, U = unique.</p>
 <table>
 <thead><tr><th class="w1">Column</th><th class="w2">Type</th><th class="w3">Null</th><th class="w4">Key</th><th>Default / constraint</th></tr></thead>
 <tbody>
-<tr><td>id</td><td>serial</td><td>no</td><td>PK</td><td></td></tr>
-<tr><td>trip_id</td><td>int</td><td>no</td><td>FK, U</td><td>to trips.id, on delete cascade</td></tr>
-<tr><td>member_id</td><td>int</td><td>no</td><td>FK, U</td><td>to members.id, on delete restrict</td></tr>
-<tr><td>status</td><td>registration_status</td><td>no</td><td></td><td>default 'confirmed'</td></tr>
-<tr><td>registered_at</td><td>timestamptz</td><td>no</td><td></td><td>default clock_timestamp()</td></tr>
-<tr><td>confirmed_at</td><td>timestamptz</td><td>yes</td><td></td><td>used by the no-show sweep</td></tr>
-<tr><td>cancelled_at</td><td>timestamptz</td><td>yes</td><td></td><td></td></tr>
+<tr><td>id</td><td>integer</td><td>no</td><td>PK</td><td></td></tr>
+<tr><td>trip_id</td><td>integer</td><td>no</td><td>FK, U</td><td>to trips.id, on delete cascade</td></tr>
+<tr><td>member_id</td><td>integer</td><td>no</td><td>FK, U</td><td>to members.id, on delete restrict</td></tr>
+<tr><td>status</td><td>text</td><td>no</td><td></td><td>default 'confirmed'</td></tr>
+<tr><td>registered_at</td><td>text</td><td>no</td><td></td><td>default datetime('now')</td></tr>
+<tr><td>confirmed_at</td><td>text</td><td>yes</td><td></td><td>used by the no-show sweep</td></tr>
+<tr><td>cancelled_at</td><td>text</td><td>yes</td><td></td><td></td></tr>
 <tr><td>cancel_reason</td><td>text</td><td>yes</td><td></td><td></td></tr>
-<tr><td>payment_status</td><td>payment_status</td><td>no</td><td></td><td>default 'paid'</td></tr>
-<tr><td>amount_paid_cents</td><td>int</td><td>no</td><td></td><td>&gt;= 0, set to the trip fee</td></tr>
-<tr><td>attended_pre_trip_meeting</td><td>boolean</td><td>no</td><td></td><td>default false</td></tr>
+<tr><td>payment_status</td><td>text</td><td>no</td><td></td><td>default 'paid'</td></tr>
+<tr><td>amount_paid_cents</td><td>integer</td><td>no</td><td></td><td>&gt;= 0, set to the trip fee</td></tr>
+<tr><td>attended_pre_trip_meeting</td><td>integer</td><td>no</td><td></td><td>0 or 1, default 0</td></tr>
 </tbody>
 </table>
 
@@ -152,10 +154,10 @@ UNIQUE (trip_id) WHERE role = 'lead'.</p>
 <table>
 <thead><tr><th class="w1">Column</th><th class="w2">Type</th><th class="w3">Null</th><th class="w4">Key</th><th>Default / constraint</th></tr></thead>
 <tbody>
-<tr><td>trip_id</td><td>int</td><td>no</td><td>PK, FK</td><td>to trips.id, on delete cascade</td></tr>
-<tr><td>guide_id</td><td>int</td><td>no</td><td>PK, FK</td><td>to guides.id, on delete restrict</td></tr>
-<tr><td>role</td><td>guide_role</td><td>no</td><td></td><td>default 'assistant'</td></tr>
-<tr><td>assigned_at</td><td>timestamptz</td><td>no</td><td></td><td>default now()</td></tr>
+<tr><td>trip_id</td><td>integer</td><td>no</td><td>PK, FK</td><td>to trips.id, on delete cascade</td></tr>
+<tr><td>guide_id</td><td>integer</td><td>no</td><td>PK, FK</td><td>to guides.id, on delete restrict</td></tr>
+<tr><td>role</td><td>text</td><td>no</td><td></td><td>default 'assistant'</td></tr>
+<tr><td>assigned_at</td><td>text</td><td>no</td><td></td><td>default datetime('now')</td></tr>
 </tbody>
 </table>
 
@@ -164,13 +166,13 @@ UNIQUE (trip_id) WHERE role = 'lead'.</p>
 <table>
 <thead><tr><th class="w1">Column</th><th class="w2">Type</th><th class="w3">Null</th><th class="w4">Key</th><th>Default / constraint</th></tr></thead>
 <tbody>
-<tr><td>id</td><td>identity</td><td>no</td><td>PK</td><td></td></tr>
-<tr><td>trip_id</td><td>int</td><td>no</td><td>FK, U</td><td>to trips.id, on delete cascade</td></tr>
-<tr><td>equipment_id</td><td>int</td><td>no</td><td>FK, U</td><td>to equipment.id, on delete restrict</td></tr>
-<tr><td>quantity</td><td>int</td><td>no</td><td></td><td>&gt; 0</td></tr>
-<tr><td>checked_out_at</td><td>timestamptz</td><td>yes</td><td></td><td></td></tr>
-<tr><td>checked_in_at</td><td>timestamptz</td><td>yes</td><td></td><td>&gt;= checked_out_at</td></tr>
-<tr><td>return_condition</td><td>equipment_condition</td><td>yes</td><td></td><td>only once checked in</td></tr>
+<tr><td>id</td><td>integer</td><td>no</td><td>PK</td><td></td></tr>
+<tr><td>trip_id</td><td>integer</td><td>no</td><td>FK, U</td><td>to trips.id, on delete cascade</td></tr>
+<tr><td>equipment_id</td><td>integer</td><td>no</td><td>FK, U</td><td>to equipment.id, on delete restrict</td></tr>
+<tr><td>quantity</td><td>integer</td><td>no</td><td></td><td>&gt; 0</td></tr>
+<tr><td>checked_out_at</td><td>text</td><td>yes</td><td></td><td></td></tr>
+<tr><td>checked_in_at</td><td>text</td><td>yes</td><td></td><td>&gt;= checked_out_at</td></tr>
+<tr><td>return_condition</td><td>text</td><td>yes</td><td></td><td>only once checked in</td></tr>
 <tr><td>notes</td><td>text</td><td>yes</td><td></td><td></td></tr>
 </tbody>
 </table>
@@ -181,10 +183,10 @@ so re-certifying adds a row instead of overwriting the previous cycle.</p>
 <table>
 <thead><tr><th class="w1">Column</th><th class="w2">Type</th><th class="w3">Null</th><th class="w4">Key</th><th>Default / constraint</th></tr></thead>
 <tbody>
-<tr><td>guide_id</td><td>int</td><td>no</td><td>PK, FK</td><td>to guides.id, on delete cascade</td></tr>
-<tr><td>certification_id</td><td>int</td><td>no</td><td>PK, FK</td><td>to certifications.id, on delete restrict</td></tr>
-<tr><td>issued_on</td><td>date</td><td>no</td><td>PK</td><td></td></tr>
-<tr><td>expires_on</td><td>date</td><td>no</td><td></td><td>&gt; issued_on</td></tr>
+<tr><td>guide_id</td><td>integer</td><td>no</td><td>PK, FK</td><td>to guides.id, on delete cascade</td></tr>
+<tr><td>certification_id</td><td>integer</td><td>no</td><td>PK, FK</td><td>to certifications.id, on delete restrict</td></tr>
+<tr><td>issued_on</td><td>text</td><td>no</td><td>PK</td><td></td></tr>
+<tr><td>expires_on</td><td>text</td><td>no</td><td></td><td>&gt; issued_on</td></tr>
 <tr><td>certificate_no</td><td>text</td><td>yes</td><td></td><td></td></tr>
 </tbody>
 </table>
