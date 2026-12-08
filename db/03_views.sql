@@ -1,6 +1,5 @@
 -- Reporting views (brief section 7).
-BEGIN;
-SET search_path TO oep, public;
+-- "Today" is campus local time, the same as the rule triggers.
 
 -- Capacity / waitlist status per trip.
 CREATE VIEW v_trip_capacity AS
@@ -12,12 +11,12 @@ SELECT t.id                AS trip_id,
        t.end_date,
        t.status,
        t.capacity,
-       (count(*) FILTER (WHERE r.status = 'confirmed'))::int  AS confirmed,
-       GREATEST(t.capacity - (count(*) FILTER (WHERE r.status = 'confirmed'))::int, 0) AS spots_open,
-       (count(*) FILTER (WHERE r.status = 'waitlisted'))::int AS waitlisted,
-       (count(*) FILTER (WHERE r.status = 'cancelled'))::int  AS cancelled,
-       (count(*) FILTER (WHERE r.status = 'no_show'))::int    AS no_shows,
-       ((count(*) FILTER (WHERE r.status = 'confirmed'))::int) >= t.capacity AS is_full
+       count(*) FILTER (WHERE r.status = 'confirmed')  AS confirmed,
+       max(t.capacity - count(*) FILTER (WHERE r.status = 'confirmed'), 0) AS spots_open,
+       count(*) FILTER (WHERE r.status = 'waitlisted') AS waitlisted,
+       count(*) FILTER (WHERE r.status = 'cancelled')  AS cancelled,
+       count(*) FILTER (WHERE r.status = 'no_show')    AS no_shows,
+       count(*) FILTER (WHERE r.status = 'confirmed') >= t.capacity AS is_full
 FROM trips t
 LEFT JOIN registrations r ON r.trip_id = t.id
 GROUP BY t.id;
@@ -30,7 +29,7 @@ SELECT r.id AS registration_id,
        r.member_id,
        m.first_name || ' ' || m.last_name AS member_name,
        r.registered_at,
-       (row_number() OVER (PARTITION BY r.trip_id ORDER BY r.registered_at, r.id))::int AS position
+       row_number() OVER (PARTITION BY r.trip_id ORDER BY r.registered_at, r.id) AS position
 FROM registrations r
 JOIN trips   t ON t.id = r.trip_id
 JOIN members m ON m.id = r.member_id
@@ -45,14 +44,15 @@ SELECT g.id AS guide_id,
        c.name AS certification,
        gc.issued_on,
        gc.expires_on,
-       (gc.expires_on - CURRENT_DATE) AS days_until_expiry,
-       CASE WHEN gc.expires_on < CURRENT_DATE               THEN 'expired'
-            WHEN gc.expires_on < CURRENT_DATE + 30          THEN 'critical'
-            WHEN gc.expires_on < CURRENT_DATE + 90          THEN 'warning'
+       CAST(julianday(gc.expires_on) - julianday(date('now', 'localtime')) AS INTEGER)
+           AS days_until_expiry,
+       CASE WHEN gc.expires_on < date('now', 'localtime')              THEN 'expired'
+            WHEN gc.expires_on < date('now', 'localtime', '+30 days')  THEN 'critical'
+            WHEN gc.expires_on < date('now', 'localtime', '+90 days')  THEN 'warning'
             ELSE 'ok' END AS urgency
 FROM guide_certifications gc
 JOIN guides g         ON g.id = gc.guide_id
-JOIN certifications c  ON c.id = gc.certification_id
+JOIN certifications c ON c.id = gc.certification_id
 WHERE gc.expires_on = (
         SELECT max(expires_on) FROM guide_certifications x
         WHERE x.guide_id = gc.guide_id AND x.certification_id = gc.certification_id);
@@ -64,22 +64,29 @@ SELECT e.id AS equipment_id,
        e.category,
        e.total_quantity,
        e.condition AS current_condition,
-       (count(te.id) FILTER (WHERE te.checked_in_at IS NOT NULL))::int AS times_returned,
-       (count(te.id) FILTER (WHERE te.return_condition = 'damaged'))::int AS times_damaged,
-       (count(te.id) FILTER (WHERE te.return_condition = 'lost'))::int    AS times_lost,
-       ROUND(100.0 * (count(te.id) FILTER (WHERE te.return_condition IN ('damaged','lost'))::int)
-             / NULLIF((count(te.id) FILTER (WHERE te.checked_in_at IS NOT NULL))::int, 0), 1)
+       count(te.id) FILTER (WHERE te.checked_in_at IS NOT NULL)   AS times_returned,
+       count(te.id) FILTER (WHERE te.return_condition = 'damaged') AS times_damaged,
+       count(te.id) FILTER (WHERE te.return_condition = 'lost')    AS times_lost,
+       round(100.0 * count(te.id) FILTER (WHERE te.return_condition IN ('damaged', 'lost'))
+             / nullif(count(te.id) FILTER (WHERE te.checked_in_at IS NOT NULL), 0), 1)
            AS damage_loss_rate_pct
 FROM equipment e
 LEFT JOIN trip_equipment te ON te.equipment_id = e.id
 GROUP BY e.id;
 
--- Units of each item free over a window, per trip that wants them.
+-- Units of each item free during each trip that has some reserved.
+-- Same "committed" definition as rule 4 in 02_rules.sql.
 CREATE VIEW v_equipment_commitments AS
 SELECT te.id AS checkout_id, e.id AS equipment_id, e.name, e.total_quantity,
        t.id AS trip_id, t.name AS trip_name, t.start_date, t.end_date,
        te.quantity, te.checked_out_at, te.checked_in_at, te.return_condition,
-       e.total_quantity - committed_quantity(e.id, t.start_date, t.end_date, NULL)
+       e.total_quantity - (
+           SELECT coalesce(sum(o.quantity), 0)
+             FROM trip_equipment o JOIN trips ot ON ot.id = o.trip_id
+            WHERE o.equipment_id = e.id
+              AND o.checked_in_at IS NULL
+              AND ot.status <> 'cancelled'
+              AND ot.start_date <= t.end_date AND ot.end_date >= t.start_date)
            AS free_during_trip
 FROM trip_equipment te
 JOIN equipment e ON e.id = te.equipment_id
@@ -92,29 +99,28 @@ SELECT m.id AS member_id,
        m.email,
        m.membership_type,
        m.membership_status,
-       count(r.id)::int                                       AS registrations,
-       (count(r.id) FILTER (WHERE r.status = 'completed'))::int  AS trips_completed,
-       (count(r.id) FILTER (WHERE r.status = 'confirmed'))::int  AS upcoming_confirmed,
-       (count(r.id) FILTER (WHERE r.status = 'waitlisted'))::int AS currently_waitlisted,
-       (count(r.id) FILTER (WHERE r.status = 'cancelled'))::int  AS cancellations,
-       (count(r.id) FILTER (WHERE r.status = 'no_show'))::int    AS no_shows,
-       COALESCE(sum(r.amount_paid_cents) FILTER (
-           WHERE r.payment_status = 'paid'), 0)            AS total_paid_cents,
-       COALESCE(sum(r.amount_paid_cents) FILTER (
-           WHERE r.payment_status = 'refunded'), 0)        AS refunded_cents
+       count(r.id)                                         AS registrations,
+       count(r.id) FILTER (WHERE r.status = 'completed')   AS trips_completed,
+       count(r.id) FILTER (WHERE r.status = 'confirmed')   AS upcoming_confirmed,
+       count(r.id) FILTER (WHERE r.status = 'waitlisted')  AS currently_waitlisted,
+       count(r.id) FILTER (WHERE r.status = 'cancelled')   AS cancellations,
+       count(r.id) FILTER (WHERE r.status = 'no_show')     AS no_shows,
+       coalesce(sum(r.amount_paid_cents) FILTER (WHERE r.payment_status = 'paid'), 0)
+           AS total_paid_cents,
+       coalesce(sum(r.amount_paid_cents) FILTER (WHERE r.payment_status = 'refunded'), 0)
+           AS refunded_cents
 FROM members m
 LEFT JOIN registrations r ON r.member_id = m.id
-LEFT JOIN trips t        ON t.id = r.trip_id
 GROUP BY m.id;
 
 -- Revenue by month of trip start.
 CREATE VIEW v_revenue_by_month AS
-SELECT to_char(date_trunc('month', t.start_date), 'YYYY-MM') AS month,
-       count(DISTINCT t.id)::int                                  AS trips,
-       (count(r.id) FILTER (WHERE r.status IN ('confirmed','completed'))::int) AS seats_sold,
-       COALESCE(sum(r.amount_paid_cents) FILTER (WHERE r.payment_status = 'paid'), 0)
+SELECT strftime('%Y-%m', t.start_date)                                   AS month,
+       count(DISTINCT t.id)                                               AS trips,
+       count(r.id) FILTER (WHERE r.status IN ('confirmed', 'completed'))  AS seats_sold,
+       coalesce(sum(r.amount_paid_cents) FILTER (WHERE r.payment_status = 'paid'), 0)
            AS collected_cents,
-       COALESCE(sum(r.amount_paid_cents) FILTER (WHERE r.payment_status = 'refunded'), 0)
+       coalesce(sum(r.amount_paid_cents) FILTER (WHERE r.payment_status = 'refunded'), 0)
            AS refunded_cents
 FROM trips t
 LEFT JOIN registrations r ON r.trip_id = t.id
@@ -130,5 +136,3 @@ SELECT r.trip_id, t.name AS trip_name, r.id AS registration_id,
 FROM registrations r
 JOIN trips   t ON t.id = r.trip_id
 JOIN members m ON m.id = r.member_id;
-
-COMMIT;

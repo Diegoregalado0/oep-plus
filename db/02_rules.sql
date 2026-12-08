@@ -1,458 +1,323 @@
--- Business-rule enforcement (brief section 5).
--- Implemented as triggers + constraint triggers so the rules hold for every
--- client of the database, not just the API.
-
-BEGIN;
-SET search_path TO oep, public;
-
--- =====================================================================
--- helpers
--- =====================================================================
-
-CREATE OR REPLACE FUNCTION confirmed_count(p_trip_id INT) RETURNS INT
-LANGUAGE sql STABLE AS $$
-    SELECT count(*)::INT FROM registrations
-    WHERE trip_id = p_trip_id AND status = 'confirmed';
-$$;
-
--- Does the guide hold this certification for the whole window [p_from, p_to]?
-CREATE OR REPLACE FUNCTION guide_holds_certification(
-    p_guide_id INT, p_certification_id INT, p_from DATE, p_to DATE
-) RETURNS BOOLEAN
-LANGUAGE sql STABLE AS $$
-    SELECT EXISTS (
-        SELECT 1 FROM guide_certifications gc
-        WHERE gc.guide_id = p_guide_id
-          AND gc.certification_id = p_certification_id
-          AND gc.issued_on  <= p_from
-          AND gc.expires_on >= p_to
-    );
-$$;
-
--- Units of an item already committed to trips overlapping [p_from, p_to],
--- ignoring one trip_equipment row (the one being inserted/updated).
-CREATE OR REPLACE FUNCTION committed_quantity(
-    p_equipment_id INT, p_from DATE, p_to DATE, p_exclude_id INT DEFAULT NULL
-) RETURNS INT
-LANGUAGE sql STABLE AS $$
-    SELECT COALESCE(sum(te.quantity), 0)::INT
-    FROM trip_equipment te
-    JOIN trips t ON t.id = te.trip_id
-    WHERE te.equipment_id = p_equipment_id
-      AND (p_exclude_id IS NULL OR te.id <> p_exclude_id)
-      AND te.checked_in_at IS NULL          -- returned gear is back in the pool
-      AND t.status <> 'cancelled'
-      AND daterange(t.start_date, t.end_date, '[]')
-          && daterange(p_from, p_to, '[]');
-$$;
+-- Business-rule enforcement (brief section 5), as SQLite triggers.
+-- The rules hold for every client of the database file, not just the API:
+-- the sqlite3 shell gets the same refusals the web console does.
+--
+-- SQLite triggers cannot change NEW or call stored functions, so:
+--   * a check is "SELECT RAISE(ABORT, msg) WHERE <rule is broken>" in a
+--     BEFORE trigger, which cancels the statement with that message;
+--   * anything that has to change the row (waitlisting, the fee, timestamps)
+--     is an AFTER trigger that UPDATEs it;
+--   * the shared lookups from the Postgres version (confirmed headcount,
+--     "does the guide hold this cert", "units already committed") are
+--     written inline as subqueries.
+-- SQLite also allows one writer at a time, so two registrations racing for
+-- the last seat are already serialised; no row locks needed.
+-- "Now" is campus local time, to match the seeded meeting times.
 
 -- =====================================================================
 -- RULE 1 -- capacity: confirmed registrations may never exceed capacity;
 --           overflow is waitlisted automatically.
 -- =====================================================================
 
-CREATE OR REPLACE FUNCTION reg_before_insert() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
-DECLARE
-    v_trip   trips;
-    v_member members;
+-- Only live sign-ups are checked. Recording history (a completed or
+-- cancelled registration) is allowed on any trip.
+CREATE TRIGGER reg_check_insert
+BEFORE INSERT ON registrations
+WHEN NEW.status IN ('confirmed', 'waitlisted')
 BEGIN
-    -- Serialises concurrent registrations for the same trip: two clients
-    -- racing for the last spot cannot both read "capacity - 1".
-    SELECT * INTO v_trip FROM trips WHERE id = NEW.trip_id FOR UPDATE;
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'trip % does not exist', NEW.trip_id;
-    END IF;
+    SELECT RAISE(ABORT, printf('trip %d is %s and is not accepting registrations', id, status))
+      FROM trips WHERE id = NEW.trip_id AND status <> 'open';
 
-    IF v_trip.status <> 'open' THEN
-        RAISE EXCEPTION 'trip % is % and is not accepting registrations',
-            v_trip.id, v_trip.status USING ERRCODE = 'check_violation';
-    END IF;
+    SELECT RAISE(ABORT, printf('member %d has a %s membership and cannot register',
+                               id, membership_status))
+      FROM members WHERE id = NEW.member_id AND membership_status <> 'active';
+END;
 
-    SELECT * INTO v_member FROM members WHERE id = NEW.member_id;
-    IF v_member.membership_status <> 'active' THEN
-        RAISE EXCEPTION 'member % has a % membership and cannot register',
-            NEW.member_id, v_member.membership_status USING ERRCODE = 'check_violation';
-    END IF;
-
+-- One trigger with the steps in order, since SQLite does not promise an
+-- order between separate triggers on the same event.
+CREATE TRIGGER reg_after_insert
+AFTER INSERT ON registrations
+BEGIN
     -- Registering for a trip pays for it: the fee is taken here rather than
     -- being a second step staff have to remember.
-    IF NEW.amount_paid_cents = 0 AND NEW.payment_status = 'paid' THEN
-        NEW.amount_paid_cents := v_trip.fee_cents;
-    END IF;
+    UPDATE registrations
+       SET amount_paid_cents = (SELECT fee_cents FROM trips WHERE id = NEW.trip_id)
+     WHERE id = NEW.id AND NEW.amount_paid_cents = 0 AND NEW.payment_status = 'paid';
 
-    IF NEW.status = 'confirmed' THEN
-        IF confirmed_count(NEW.trip_id) >= v_trip.capacity THEN
-            NEW.status := 'waitlisted';       -- trip is full: join the queue
-            NEW.confirmed_at := NULL;
-        ELSE
-            NEW.confirmed_at := COALESCE(NEW.confirmed_at, clock_timestamp());
-        END IF;
-    END IF;
-    RETURN NEW;
+    -- The new row is already counted, so "more than capacity" means it is the
+    -- one that does not fit: it joins the waitlist instead.
+    UPDATE registrations
+       SET status = 'waitlisted', confirmed_at = NULL
+     WHERE id = NEW.id AND NEW.status = 'confirmed'
+       AND (SELECT count(*) FROM registrations
+             WHERE trip_id = NEW.trip_id AND status = 'confirmed')
+           > (SELECT capacity FROM trips WHERE id = NEW.trip_id);
+
+    UPDATE registrations SET confirmed_at = registered_at
+     WHERE id = NEW.id AND status IN ('confirmed', 'completed') AND confirmed_at IS NULL;
 END;
-$$;
 
-CREATE TRIGGER t10_reg_capacity BEFORE INSERT ON registrations
-FOR EACH ROW EXECUTE FUNCTION reg_before_insert();
-
-CREATE OR REPLACE FUNCTION reg_before_update() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
-DECLARE
-    v_capacity INT;
+-- Moving a registration to confirmed (staff override, or a promotion) has to
+-- fit under capacity too.
+CREATE TRIGGER reg_check_confirm
+BEFORE UPDATE OF status ON registrations
+WHEN NEW.status = 'confirmed' AND OLD.status <> 'confirmed'
 BEGIN
-    IF NEW.status = 'confirmed' AND OLD.status <> 'confirmed' THEN
-        SELECT capacity INTO v_capacity FROM trips WHERE id = NEW.trip_id FOR UPDATE;
-        IF confirmed_count(NEW.trip_id) >= v_capacity THEN
-            RAISE EXCEPTION
-                'cannot confirm registration %: trip % is at capacity (%)',
-                NEW.id, NEW.trip_id, v_capacity USING ERRCODE = 'check_violation';
-        END IF;
-        NEW.confirmed_at := COALESCE(NEW.confirmed_at, clock_timestamp());
-    END IF;
-
-    IF NEW.status IN ('cancelled', 'no_show') AND OLD.status NOT IN ('cancelled', 'no_show') THEN
-        NEW.cancelled_at := COALESCE(NEW.cancelled_at, clock_timestamp());
-    END IF;
-    RETURN NEW;
+    SELECT RAISE(ABORT, printf('cannot confirm registration %d: trip %d is at capacity (%d)',
+                               NEW.id, t.id, t.capacity))
+      FROM trips t
+     WHERE t.id = NEW.trip_id
+       AND (SELECT count(*) FROM registrations
+             WHERE trip_id = t.id AND status = 'confirmed') >= t.capacity;
 END;
-$$;
 
-CREATE TRIGGER t10_reg_capacity_update BEFORE UPDATE ON registrations
-FOR EACH ROW EXECUTE FUNCTION reg_before_update();
-
--- Belt and braces: the invariant is re-checked after the fact, so no path
--- (including a direct UPDATE by a superuser client) can leave a trip oversold.
-CREATE OR REPLACE FUNCTION reg_assert_capacity() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
-DECLARE
-    v_trip_id INT := COALESCE(NEW.trip_id, OLD.trip_id);
-    v_capacity INT;
-    v_count INT;
+CREATE TRIGGER reg_status_times
+AFTER UPDATE OF status ON registrations
+WHEN NEW.status <> OLD.status
 BEGIN
-    SELECT capacity INTO v_capacity FROM trips WHERE id = v_trip_id;
-    v_count := confirmed_count(v_trip_id);
-    IF v_count > v_capacity THEN
-        RAISE EXCEPTION 'trip % oversold: % confirmed registrations for capacity %',
-            v_trip_id, v_count, v_capacity USING ERRCODE = 'check_violation';
-    END IF;
-    RETURN NULL;
-END;
-$$;
+    UPDATE registrations SET confirmed_at = datetime('now', 'localtime')
+     WHERE id = NEW.id AND NEW.status = 'confirmed' AND NEW.confirmed_at IS NULL;
 
-CREATE CONSTRAINT TRIGGER t99_reg_assert_capacity
-AFTER INSERT OR UPDATE ON registrations
-DEFERRABLE INITIALLY IMMEDIATE
-FOR EACH ROW EXECUTE FUNCTION reg_assert_capacity();
+    UPDATE registrations SET cancelled_at = datetime('now', 'localtime')
+     WHERE id = NEW.id AND NEW.status IN ('cancelled', 'no_show')
+       AND OLD.status NOT IN ('cancelled', 'no_show') AND NEW.cancelled_at IS NULL;
+END;
 
 -- Capacity cannot be cut below the number of people already confirmed.
-CREATE OR REPLACE FUNCTION trip_capacity_guard() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
-DECLARE v_count INT;
+CREATE TRIGGER trip_capacity_guard
+BEFORE UPDATE OF capacity ON trips
+WHEN NEW.capacity < OLD.capacity
 BEGIN
-    IF NEW.capacity < OLD.capacity THEN
-        v_count := confirmed_count(NEW.id);
-        IF NEW.capacity < v_count THEN
-            RAISE EXCEPTION
-                'cannot reduce capacity of trip % to %: % registrations are confirmed',
-                NEW.id, NEW.capacity, v_count USING ERRCODE = 'check_violation';
-        END IF;
-    END IF;
-    RETURN NEW;
+    SELECT RAISE(ABORT, printf('cannot reduce capacity of trip %d to %d: %d registrations are confirmed',
+                               NEW.id, NEW.capacity, n))
+      FROM (SELECT count(*) AS n FROM registrations
+             WHERE trip_id = NEW.id AND status = 'confirmed')
+     WHERE NEW.capacity < n;
 END;
-$$;
-
-CREATE TRIGGER t10_trip_capacity_guard BEFORE UPDATE OF capacity ON trips
-FOR EACH ROW EXECUTE FUNCTION trip_capacity_guard();
 
 -- =====================================================================
 -- RULE 2 -- when a confirmed spot is given up, the longest-waiting
 --           waitlisted registration is promoted automatically.
 -- =====================================================================
 
-CREATE OR REPLACE FUNCTION promote_from_waitlist(p_trip_id INT) RETURNS INT
-LANGUAGE plpgsql AS $$
-DECLARE
-    v_id       INT;
-    v_capacity INT;
+-- Fires only on a released confirmed seat, so it cannot loop: the promoted
+-- row moves waitlisted -> confirmed. A cancelled trip promotes nobody.
+CREATE TRIGGER reg_promote_on_release
+AFTER UPDATE OF status ON registrations
+WHEN OLD.status = 'confirmed' AND NEW.status IN ('cancelled', 'no_show')
 BEGIN
-    SELECT capacity INTO v_capacity FROM trips WHERE id = p_trip_id FOR UPDATE;
-    IF v_capacity IS NULL OR confirmed_count(p_trip_id) >= v_capacity THEN
-        RETURN NULL;
-    END IF;
-
-    SELECT id INTO v_id
-    FROM registrations
-    WHERE trip_id = p_trip_id AND status = 'waitlisted'
-    ORDER BY registered_at, id          -- registration order
-    LIMIT 1
-    FOR UPDATE;
-
-    IF v_id IS NULL THEN
-        RETURN NULL;
-    END IF;
-
     UPDATE registrations
-       SET status = 'confirmed', confirmed_at = clock_timestamp()
-     WHERE id = v_id;
-    RETURN v_id;
+       SET status = 'confirmed', confirmed_at = datetime('now', 'localtime')
+     WHERE id = (SELECT w.id FROM registrations w
+                  WHERE w.trip_id = NEW.trip_id AND w.status = 'waitlisted'
+                  ORDER BY w.registered_at, w.id      -- registration order
+                  LIMIT 1)
+       AND (SELECT status FROM trips WHERE id = NEW.trip_id) = 'open'
+       AND (SELECT count(*) FROM registrations
+             WHERE trip_id = NEW.trip_id AND status = 'confirmed')
+           < (SELECT capacity FROM trips WHERE id = NEW.trip_id);
 END;
-$$;
 
-CREATE OR REPLACE FUNCTION reg_after_release() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
+-- Same thing when a confirmed registration is deleted outright.
+CREATE TRIGGER reg_promote_on_delete
+AFTER DELETE ON registrations
+WHEN OLD.status = 'confirmed'
 BEGIN
-    IF TG_OP = 'DELETE' THEN
-        IF OLD.status = 'confirmed' THEN
-            PERFORM promote_from_waitlist(OLD.trip_id);
-        END IF;
-    ELSIF OLD.status = 'confirmed' AND NEW.status IN ('cancelled', 'no_show') THEN
-        PERFORM promote_from_waitlist(NEW.trip_id);
-    END IF;
-    RETURN NULL;
+    UPDATE registrations
+       SET status = 'confirmed', confirmed_at = datetime('now', 'localtime')
+     WHERE id = (SELECT w.id FROM registrations w
+                  WHERE w.trip_id = OLD.trip_id AND w.status = 'waitlisted'
+                  ORDER BY w.registered_at, w.id
+                  LIMIT 1)
+       AND (SELECT status FROM trips WHERE id = OLD.trip_id) = 'open'
+       AND (SELECT count(*) FROM registrations
+             WHERE trip_id = OLD.trip_id AND status = 'confirmed')
+           < (SELECT capacity FROM trips WHERE id = OLD.trip_id);
 END;
-$$;
-
--- Fires only on a released confirmed seat, so promotion cannot recurse
--- (the promoted row moves waitlisted -> confirmed).
-CREATE TRIGGER t20_reg_promote AFTER UPDATE OR DELETE ON registrations
-FOR EACH ROW EXECUTE FUNCTION reg_after_release();
 
 -- =====================================================================
 -- RULE 3 -- a guide may only be assigned to a trip whose required
 --           certification they hold, valid for the whole trip.
 -- =====================================================================
 
-CREATE OR REPLACE FUNCTION trip_guide_cert_check() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
-DECLARE
-    v_trip trips;
-    v_code TEXT;
+-- "Valid for the whole trip" = issued on or before the first day and
+-- expiring on or after the last day.
+CREATE TRIGGER trip_guide_cert_insert
+BEFORE INSERT ON trip_guides
 BEGIN
-    SELECT * INTO v_trip FROM trips WHERE id = NEW.trip_id;
-
-    IF v_trip.required_certification_id IS NOT NULL
-       AND NOT guide_holds_certification(NEW.guide_id,
-                v_trip.required_certification_id, v_trip.start_date, v_trip.end_date)
-    THEN
-        SELECT code INTO v_code FROM certifications
-         WHERE id = v_trip.required_certification_id;
-        RAISE EXCEPTION
-            'guide % cannot lead trip % (%): requires % valid through %',
-            NEW.guide_id, v_trip.id, v_trip.name, v_code, v_trip.end_date
-            USING ERRCODE = 'check_violation';
-    END IF;
-    RETURN NEW;
+    SELECT RAISE(ABORT, printf('guide %d cannot lead trip %d (%s): requires %s valid through %s',
+                               NEW.guide_id, t.id, t.name, c.code, t.end_date))
+      FROM trips t JOIN certifications c ON c.id = t.required_certification_id
+     WHERE t.id = NEW.trip_id
+       AND NOT EXISTS (
+            SELECT 1 FROM guide_certifications gc
+             WHERE gc.guide_id = NEW.guide_id
+               AND gc.certification_id = t.required_certification_id
+               AND gc.issued_on <= t.start_date
+               AND gc.expires_on >= t.end_date);
 END;
-$$;
 
-CREATE TRIGGER t10_trip_guide_cert BEFORE INSERT OR UPDATE ON trip_guides
-FOR EACH ROW EXECUTE FUNCTION trip_guide_cert_check();
+CREATE TRIGGER trip_guide_cert_update
+BEFORE UPDATE OF trip_id, guide_id ON trip_guides
+BEGIN
+    SELECT RAISE(ABORT, printf('guide %d cannot lead trip %d (%s): requires %s valid through %s',
+                               NEW.guide_id, t.id, t.name, c.code, t.end_date))
+      FROM trips t JOIN certifications c ON c.id = t.required_certification_id
+     WHERE t.id = NEW.trip_id
+       AND NOT EXISTS (
+            SELECT 1 FROM guide_certifications gc
+             WHERE gc.guide_id = NEW.guide_id
+               AND gc.certification_id = t.required_certification_id
+               AND gc.issued_on <= t.start_date
+               AND gc.expires_on >= t.end_date);
+END;
 
 -- Changing a trip's dates or requirement must not invalidate its roster.
-CREATE OR REPLACE FUNCTION trip_revalidate_guides() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
-DECLARE r RECORD;
-BEGIN
-    IF NEW.required_certification_id IS NULL THEN
-        RETURN NEW;
-    END IF;
-    FOR r IN SELECT guide_id FROM trip_guides WHERE trip_id = NEW.id LOOP
-        IF NOT guide_holds_certification(r.guide_id,
-                NEW.required_certification_id, NEW.start_date, NEW.end_date) THEN
-            RAISE EXCEPTION
-                'cannot change trip %: assigned guide % would no longer hold the required certification',
-                NEW.id, r.guide_id USING ERRCODE = 'check_violation';
-        END IF;
-    END LOOP;
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER t10_trip_revalidate_guides
+CREATE TRIGGER trip_revalidate_guides
 BEFORE UPDATE OF required_certification_id, start_date, end_date ON trips
-FOR EACH ROW EXECUTE FUNCTION trip_revalidate_guides();
-
--- A certification cannot be revoked or shortened out from under an assignment.
-CREATE OR REPLACE FUNCTION guide_cert_change_guard() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
-DECLARE
-    v_guide INT := COALESCE(NEW.guide_id, OLD.guide_id);
-    r RECORD;
+WHEN NEW.required_certification_id IS NOT NULL
 BEGIN
-    FOR r IN
-        SELECT t.id, t.name, t.start_date, t.end_date, t.required_certification_id
-        FROM trip_guides tg
-        JOIN trips t ON t.id = tg.trip_id
-        WHERE tg.guide_id = v_guide
-          AND t.required_certification_id = OLD.certification_id
-          AND t.status NOT IN ('cancelled', 'completed')
-    LOOP
-        IF NOT guide_holds_certification(v_guide, r.required_certification_id,
-                                         r.start_date, r.end_date) THEN
-            RAISE EXCEPTION
-                'guide % is assigned to trip % (%) which requires this certification through %',
-                v_guide, r.id, r.name, r.end_date USING ERRCODE = 'check_violation';
-        END IF;
-    END LOOP;
-    RETURN COALESCE(NEW, OLD);
+    SELECT RAISE(ABORT, printf('cannot change trip %d: assigned guide %d would no longer hold the required certification',
+                               NEW.id, tg.guide_id))
+      FROM trip_guides tg
+     WHERE tg.trip_id = NEW.id
+       AND NOT EXISTS (
+            SELECT 1 FROM guide_certifications gc
+             WHERE gc.guide_id = tg.guide_id
+               AND gc.certification_id = NEW.required_certification_id
+               AND gc.issued_on <= NEW.start_date
+               AND gc.expires_on >= NEW.end_date);
 END;
-$$;
 
-CREATE CONSTRAINT TRIGGER t99_guide_cert_guard
-AFTER UPDATE OR DELETE ON guide_certifications
-DEFERRABLE INITIALLY IMMEDIATE
-FOR EACH ROW EXECUTE FUNCTION guide_cert_change_guard();
+-- A certification cannot be revoked or shortened out from under an
+-- assignment. These run AFTER so the check sees the table without the row.
+CREATE TRIGGER guide_cert_update_guard
+AFTER UPDATE ON guide_certifications
+BEGIN
+    SELECT RAISE(ABORT, printf('guide %d is assigned to trip %d (%s) which requires this certification through %s',
+                               OLD.guide_id, t.id, t.name, t.end_date))
+      FROM trip_guides tg JOIN trips t ON t.id = tg.trip_id
+     WHERE tg.guide_id = OLD.guide_id
+       AND t.required_certification_id = OLD.certification_id
+       AND t.status NOT IN ('cancelled', 'completed')
+       AND NOT EXISTS (
+            SELECT 1 FROM guide_certifications gc
+             WHERE gc.guide_id = OLD.guide_id
+               AND gc.certification_id = t.required_certification_id
+               AND gc.issued_on <= t.start_date
+               AND gc.expires_on >= t.end_date);
+END;
+
+CREATE TRIGGER guide_cert_delete_guard
+AFTER DELETE ON guide_certifications
+BEGIN
+    SELECT RAISE(ABORT, printf('guide %d is assigned to trip %d (%s) which requires this certification through %s',
+                               OLD.guide_id, t.id, t.name, t.end_date))
+      FROM trip_guides tg JOIN trips t ON t.id = tg.trip_id
+     WHERE tg.guide_id = OLD.guide_id
+       AND t.required_certification_id = OLD.certification_id
+       AND t.status NOT IN ('cancelled', 'completed')
+       AND NOT EXISTS (
+            SELECT 1 FROM guide_certifications gc
+             WHERE gc.guide_id = OLD.guide_id
+               AND gc.certification_id = t.required_certification_id
+               AND gc.issued_on <= t.start_date
+               AND gc.expires_on >= t.end_date);
+END;
 
 -- =====================================================================
 -- RULE 4 -- equipment cannot be double-booked across overlapping trips.
 -- =====================================================================
 
-CREATE OR REPLACE FUNCTION trip_equipment_availability_check() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
-DECLARE
-    v_trip  trips;
-    v_item  equipment;
-    v_committed INT;
+-- "Committed" = units on reservations that are not checked back in, for
+-- trips that are not cancelled, whose dates overlap this trip's dates.
+-- Returned gear is back in the pool.
+CREATE TRIGGER trip_equipment_insert
+BEFORE INSERT ON trip_equipment
 BEGIN
-    -- Lock the inventory row so two overlapping checkouts of the same item
-    -- cannot both pass the availability test.
-    SELECT * INTO v_item FROM equipment WHERE id = NEW.equipment_id FOR UPDATE;
-    SELECT * INTO v_trip FROM trips WHERE id = NEW.trip_id;
+    SELECT RAISE(ABORT, printf('equipment %d (%s) is %s and cannot be checked out',
+                               id, name, condition))
+      FROM equipment WHERE id = NEW.equipment_id AND condition IN ('lost', 'retired');
 
-    IF v_item.condition IN ('lost', 'retired') THEN
-        RAISE EXCEPTION 'equipment % (%) is % and cannot be checked out',
-            v_item.id, v_item.name, v_item.condition USING ERRCODE = 'check_violation';
-    END IF;
-
-    IF NEW.checked_in_at IS NOT NULL THEN
-        RETURN NEW;   -- returning gear never consumes availability
-    END IF;
-
-    v_committed := committed_quantity(NEW.equipment_id, v_trip.start_date,
-                                      v_trip.end_date, NEW.id);
-
-    IF v_committed + NEW.quantity > v_item.total_quantity THEN
-        RAISE EXCEPTION
-            'only % of % "%" available for % to %: % already committed to overlapping trips',
-            v_item.total_quantity - v_committed, v_item.total_quantity, v_item.name,
-            v_trip.start_date, v_trip.end_date, v_committed
-            USING ERRCODE = 'check_violation';
-    END IF;
-    RETURN NEW;
+    SELECT RAISE(ABORT, printf('only %d of %d "%s" available for %s to %s: %d already committed to overlapping trips',
+                               total - committed, total, name, start_date, end_date, committed))
+      FROM (SELECT e.name, e.total_quantity AS total, t.start_date, t.end_date,
+                   (SELECT coalesce(sum(te.quantity), 0)
+                      FROM trip_equipment te JOIN trips o ON o.id = te.trip_id
+                     WHERE te.equipment_id = e.id
+                       AND te.checked_in_at IS NULL
+                       AND o.status <> 'cancelled'
+                       AND o.start_date <= t.end_date AND o.end_date >= t.start_date) AS committed
+              FROM equipment e, trips t
+             WHERE e.id = NEW.equipment_id AND t.id = NEW.trip_id)
+     WHERE NEW.checked_in_at IS NULL AND committed + NEW.quantity > total;
 END;
-$$;
 
-CREATE TRIGGER t10_trip_equipment_availability
-BEFORE INSERT OR UPDATE ON trip_equipment
-FOR EACH ROW EXECUTE FUNCTION trip_equipment_availability_check();
+-- Checking gear out does not change what is committed, so only changes to
+-- the amount, the item, the trip, or un-returning gear are re-checked.
+CREATE TRIGGER trip_equipment_update
+BEFORE UPDATE OF quantity, equipment_id, trip_id, checked_in_at ON trip_equipment
+WHEN NEW.checked_in_at IS NULL
+BEGIN
+    SELECT RAISE(ABORT, printf('only %d of %d "%s" available for %s to %s: %d already committed to overlapping trips',
+                               total - committed, total, name, start_date, end_date, committed))
+      FROM (SELECT e.name, e.total_quantity AS total, t.start_date, t.end_date,
+                   (SELECT coalesce(sum(te.quantity), 0)
+                      FROM trip_equipment te JOIN trips o ON o.id = te.trip_id
+                     WHERE te.equipment_id = e.id
+                       AND te.id <> NEW.id
+                       AND te.checked_in_at IS NULL
+                       AND o.status <> 'cancelled'
+                       AND o.start_date <= t.end_date AND o.end_date >= t.start_date) AS committed
+              FROM equipment e, trips t
+             WHERE e.id = NEW.equipment_id AND t.id = NEW.trip_id)
+     WHERE committed + NEW.quantity > total;
+END;
 
 -- Moving a trip's dates must not create an overcommitment either.
-CREATE OR REPLACE FUNCTION trip_dates_equipment_guard() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
-DECLARE r RECORD;
-BEGIN
-    FOR r IN
-        SELECT te.id, te.equipment_id, te.quantity, e.name, e.total_quantity
-        FROM trip_equipment te JOIN equipment e ON e.id = te.equipment_id
-        WHERE te.trip_id = NEW.id AND te.checked_in_at IS NULL
-    LOOP
-        IF committed_quantity(r.equipment_id, NEW.start_date, NEW.end_date, r.id)
-             + r.quantity > r.total_quantity THEN
-            RAISE EXCEPTION
-                'cannot move trip % to % - %: "%" would be over-committed',
-                NEW.id, NEW.start_date, NEW.end_date, r.name
-                USING ERRCODE = 'check_violation';
-        END IF;
-    END LOOP;
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER t11_trip_dates_equipment
+CREATE TRIGGER trip_dates_equipment_guard
 BEFORE UPDATE OF start_date, end_date ON trips
-FOR EACH ROW EXECUTE FUNCTION trip_dates_equipment_guard();
-
--- Inventory cannot shrink below what is already committed.
-CREATE OR REPLACE FUNCTION equipment_quantity_guard() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
-DECLARE v_peak INT;
 BEGIN
-    IF NEW.total_quantity >= OLD.total_quantity THEN
-        RETURN NEW;
-    END IF;
-    -- Peak concurrent commitment: worst case is measured at each trip's window.
-    SELECT COALESCE(max(committed_quantity(NEW.id, t.start_date, t.end_date, NULL)), 0)
-      INTO v_peak
-      FROM trip_equipment te JOIN trips t ON t.id = te.trip_id
-     WHERE te.equipment_id = NEW.id AND te.checked_in_at IS NULL
-       AND t.status <> 'cancelled';
-
-    IF NEW.total_quantity < v_peak THEN
-        RAISE EXCEPTION
-            'cannot reduce "%" to %: % units are committed to scheduled trips',
-            NEW.name, NEW.total_quantity, v_peak USING ERRCODE = 'check_violation';
-    END IF;
-    RETURN NEW;
+    SELECT RAISE(ABORT, printf('cannot move trip %d to %s - %s: "%s" would be over-committed',
+                               NEW.id, NEW.start_date, NEW.end_date, e.name))
+      FROM trip_equipment te JOIN equipment e ON e.id = te.equipment_id
+     WHERE te.trip_id = NEW.id AND te.checked_in_at IS NULL
+       AND te.quantity + (
+            SELECT coalesce(sum(o.quantity), 0)
+              FROM trip_equipment o JOIN trips ot ON ot.id = o.trip_id
+             WHERE o.equipment_id = te.equipment_id
+               AND o.trip_id <> NEW.id
+               AND o.checked_in_at IS NULL
+               AND ot.status <> 'cancelled'
+               AND ot.start_date <= NEW.end_date AND ot.end_date >= NEW.start_date)
+           > e.total_quantity;
 END;
-$$;
 
-CREATE TRIGGER t10_equipment_quantity_guard BEFORE UPDATE OF total_quantity ON equipment
-FOR EACH ROW EXECUTE FUNCTION equipment_quantity_guard();
+-- Inventory cannot shrink below what is already committed. The worst case is
+-- measured over each scheduled trip's window.
+CREATE TRIGGER equipment_quantity_guard
+BEFORE UPDATE OF total_quantity ON equipment
+WHEN NEW.total_quantity < OLD.total_quantity
+BEGIN
+    SELECT RAISE(ABORT, printf('cannot reduce "%s" to %d: %d units are committed to scheduled trips',
+                               NEW.name, NEW.total_quantity, peak))
+      FROM (SELECT max((SELECT sum(o.quantity)
+                          FROM trip_equipment o JOIN trips ot ON ot.id = o.trip_id
+                         WHERE o.equipment_id = NEW.id
+                           AND o.checked_in_at IS NULL
+                           AND ot.status <> 'cancelled'
+                           AND ot.start_date <= t.end_date AND ot.end_date >= t.start_date)) AS peak
+              FROM trip_equipment te JOIN trips t ON t.id = te.trip_id
+             WHERE te.equipment_id = NEW.id AND te.checked_in_at IS NULL
+               AND t.status <> 'cancelled')
+     WHERE NEW.total_quantity < peak;
+END;
 
 -- =====================================================================
 -- RULE 5 -- no-show sweep: a confirmed member who missed a mandatory
 --           pre-trip meeting loses the spot, which feeds rule 2.
 -- =====================================================================
-
-CREATE OR REPLACE FUNCTION process_pre_trip_meetings(p_as_of TIMESTAMPTZ DEFAULT now())
-RETURNS TABLE (trip_id INT, registration_id INT, member_id INT, action TEXT)
-LANGUAGE plpgsql AS $$
-DECLARE
-    r          RECORD;
-    v_promoted INT;
-    v_reported INT[] := '{}';
-BEGIN
-    FOR r IN
-        SELECT rg.id, rg.trip_id, rg.member_id
-        FROM registrations rg
-        JOIN trips t ON t.id = rg.trip_id
-        WHERE t.pre_trip_meeting_at IS NOT NULL
-          AND t.pre_trip_meeting_at <= p_as_of
-          AND t.status = 'open'
-          AND rg.status = 'confirmed'
-          AND rg.attended_pre_trip_meeting = false
-          -- someone promoted after the meeting had already happened is not a no-show
-          AND (rg.confirmed_at IS NULL OR rg.confirmed_at <= t.pre_trip_meeting_at)
-        ORDER BY rg.trip_id, rg.registered_at, rg.id
-    LOOP
-        UPDATE registrations
-           SET status = 'no_show',
-               cancel_reason = 'missed mandatory pre-trip meeting'
-         WHERE id = r.id;
-
-        RETURN QUERY SELECT r.trip_id, r.id, r.member_id, 'no_show'::TEXT;
-
-        -- the release trigger already promoted someone; report who
-        SELECT rg.id INTO v_promoted
-          FROM registrations AS rg
-         WHERE rg.trip_id = r.trip_id AND rg.status = 'confirmed'
-           AND rg.confirmed_at > (SELECT pre_trip_meeting_at FROM trips WHERE id = r.trip_id)
-           AND NOT (rg.id = ANY(v_reported))
-         ORDER BY rg.confirmed_at DESC LIMIT 1;
-        IF v_promoted IS NOT NULL THEN
-            v_reported := v_reported || v_promoted;
-            RETURN QUERY SELECT r.trip_id, v_promoted,
-                   (SELECT rg2.member_id FROM registrations rg2 WHERE rg2.id = v_promoted),
-                   'promoted'::TEXT;
-        END IF;
-    END LOOP;
-
-    UPDATE trips SET meeting_processed_at = p_as_of
-     WHERE pre_trip_meeting_at IS NOT NULL
-       AND pre_trip_meeting_at <= p_as_of
-       AND status = 'open';
-END;
-$$;
-
-COMMIT;
+-- This one is time-driven, not row-driven, so no trigger can fire it.
+-- The sweep is POST /admin/process-pre-trip-meetings (src/routes/admin.js):
+-- one transaction that marks the no-shows, and reg_promote_on_release
+-- above refills each seat from the waitlist.

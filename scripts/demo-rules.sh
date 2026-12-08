@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Exercise every business rule in section 5, accepted and rejected cases.
-# Runs in a transaction that is rolled back; seed data is left untouched.
+# Builds a throwaway copy of the database so oep.sqlite3 is left alone.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Reload the seed first so the demonstration starts from a known state.
-./scripts/reset-db.sh >/dev/null
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+./scripts/reset-db.sh "$tmp/demo.sqlite3" >/dev/null
 
-docker compose exec -T db psql -U oep -d oep -q -f - < db/05_rule_demo.sql 2>&1 \
-  | sed 's/^psql:<stdin>:[0-9]*: NOTICE:  //'
+# sqlite3 reports a rejected statement as "Runtime error near line N: msg (19)".
+# Rejections are the point here, so a nonzero exit from sqlite3 is expected.
+{ sqlite3 "$tmp/demo.sqlite3" < db/05_rule_demo.sql 2>&1 || true; } \
+  | sed -E 's/^Runtime error near line [0-9]+: (.*) \([0-9]+\)$/REJECTED  \1/'
