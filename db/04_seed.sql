@@ -3,8 +3,9 @@
 -- emails and timestamps). Part 2 adds the Checkpoint 3 rows so the demo has
 -- real volume: past trips with history, upcoming trips, a full trip with a
 -- waitlist, and gear that came back damaged or lost.
--- The Checkpoint 2 trips are dated September to November 2026. Part 2 trips
--- run from fall 2025 to May 2027, so "today" (December 2026) has both.
+-- The Checkpoint 2 trips are dated September to November 2026, and the end of
+-- part 2 closes out the ones that have already run. Part 2 trips run from
+-- fall 2025 to May 2027, so "today" (December 2026) has past and upcoming.
 -- Rows load after 02_rules.sql, so every row here has passed the rule triggers.
 
 PRAGMA foreign_keys = ON;
@@ -444,5 +445,22 @@ INSERT INTO registrations (trip_id, member_id, registered_at, attended_pre_trip_
 -- Robert is OEP staff and comes on the winter trip as a volunteer, so no fee.
 UPDATE registrations SET payment_status = 'waived', amount_paid_cents = 0
  WHERE trip_id = 19 AND member_id = 27;
+
+
+-- The Checkpoint 2 trips 4-9 ran between September and November 2026 but were
+-- still marked open. Close them out so the data matches today: the trip and
+-- its confirmed seats are completed, and anyone still on a waitlist never got
+-- a seat, so their registration is cancelled and refunded.
+UPDATE registrations
+   SET status = 'cancelled',
+       cancelled_at = (SELECT start_date || ' 00:00:00' FROM trips WHERE id = registrations.trip_id),
+       cancel_reason = 'trip ran without a seat opening up',
+       payment_status = 'refunded'
+ WHERE trip_id BETWEEN 4 AND 9 AND status = 'waitlisted';
+
+UPDATE registrations SET status = 'completed'
+ WHERE trip_id BETWEEN 4 AND 9 AND status = 'confirmed';
+
+UPDATE trips SET status = 'completed' WHERE id BETWEEN 4 AND 9 AND status = 'open';
 
 COMMIT;

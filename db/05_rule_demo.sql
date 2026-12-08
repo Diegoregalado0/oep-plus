@@ -12,39 +12,42 @@ BEGIN;
 SELECT '================================================================';
 SELECT 'RULE 1  capacity is capped; overflow is waitlisted automatically';
 SELECT '================================================================';
-SELECT 'Hike Dewey Point (trip 5): capacity ' || capacity || ', ' || confirmed
+SELECT 'Snowshoe Badger Pass (trip 19): capacity ' || capacity || ', ' || confirmed
        || ' confirmed / ' || waitlisted || ' waitlisted'
-  FROM v_trip_capacity WHERE trip_id = 5;
+  FROM v_trip_capacity WHERE trip_id = 19;
 
 -- ACCEPTED, but put on the waitlist by the database
-INSERT INTO registrations (trip_id, member_id) VALUES (5, 10);
+INSERT INTO registrations (trip_id, member_id) VALUES (19, 10);
 SELECT 'ACCEPTED  Kofi Mensah asked for a seat on the full trip -> status = ' || status
        || ', waitlist position ' || (SELECT position FROM v_waitlist WHERE registration_id = r.id)
-  FROM registrations r WHERE trip_id = 5 AND member_id = 10;
+  FROM registrations r WHERE trip_id = 19 AND member_id = 10;
 
-SELECT 'try: force waitlisted registration 20 (Hana Sato) to confirmed';
-UPDATE registrations SET status = 'confirmed' WHERE id = 20;
+SELECT 'try: force waitlisted registration 107 (Jacob Huang) to confirmed';
+UPDATE registrations SET status = 'confirmed' WHERE id = 107;
 
-SELECT 'try: cut the capacity of Hike Dewey Point to 1';
-UPDATE trips SET capacity = 1 WHERE id = 5;
+SELECT 'try: cut the capacity of Snowshoe Badger Pass to 1';
+UPDATE trips SET capacity = 1 WHERE id = 19;
 
-SELECT 'try: register Chris Okafor (suspended) for Joshua Tree Stargazing';
-INSERT INTO registrations (trip_id, member_id) VALUES (9, 3);
+SELECT 'try: register Chris Okafor (suspended) for Death Valley Spring Break Backpacking';
+INSERT INTO registrations (trip_id, member_id) VALUES (23, 3);
 
-SELECT 'try: register Kofi Mensah for Hike Dewey Point a second time';
-INSERT INTO registrations (trip_id, member_id) VALUES (5, 10);
+SELECT 'try: register for Hike Dewey Point, which already ran';
+INSERT INTO registrations (trip_id, member_id) VALUES (5, 11);
+
+SELECT 'try: register Kofi Mensah for Snowshoe Badger Pass a second time';
+INSERT INTO registrations (trip_id, member_id) VALUES (19, 10);
 
 SELECT '';
 SELECT '================================================================';
 SELECT 'RULE 2  cancelling a confirmed spot promotes the next in line';
 SELECT '================================================================';
-SELECT 'next in line on Hike Dewey Point: ' || member_name || ' (registration ' || registration_id || ')'
-  FROM v_waitlist WHERE trip_id = 5 AND position = 1;
-UPDATE registrations SET status = 'cancelled', cancel_reason = 'demo' WHERE id = 17;
-SELECT 'ACCEPTED  Eli Torres (registration 17) cancelled; Hana Sato is now ' || status
-  FROM registrations WHERE id = 20;
+SELECT 'next in line on Snowshoe Badger Pass: ' || member_name || ' (registration ' || registration_id || ')'
+  FROM v_waitlist WHERE trip_id = 19 AND position = 1;
+UPDATE registrations SET status = 'cancelled', cancel_reason = 'demo' WHERE id = 99;
+SELECT 'ACCEPTED  Mateo Rivera (registration 99) cancelled; Jacob Huang is now ' || status
+  FROM registrations WHERE id = 107;
 SELECT '          trip now ' || confirmed || ' confirmed / ' || waitlisted || ' waitlisted'
-  FROM v_trip_capacity WHERE trip_id = 5;
+  FROM v_trip_capacity WHERE trip_id = 19;
 
 SELECT '';
 SELECT '================================================================';
@@ -59,8 +62,8 @@ INSERT INTO trip_guides (trip_id, guide_id, role) VALUES (23, 6, 'assistant');
 SELECT 'try: Aisha Bello (WFR expires 2026-12-30) on Death Valley in March 2027';
 INSERT INTO trip_guides (trip_id, guide_id, role) VALUES (23, 9, 'assistant');
 
-SELECT 'try: move Indoor Rock Climbing | Alpine past Jordan Blake''s SPI expiry';
-UPDATE trips SET start_date = '2027-07-01', end_date = '2027-07-02' WHERE id = 8;
+SELECT 'try: move Pinnacles Rock Climbing past Jordan Blake''s SPI expiry (2027-03-02)';
+UPDATE trips SET start_date = '2027-07-01', end_date = '2027-07-02' WHERE id = 22;
 
 SELECT 'try: delete Maya Ortiz''s current WFR while she leads WFR trips';
 DELETE FROM guide_certifications WHERE guide_id = 1 AND certification_id = 1 AND issued_on = '2025-06-01';
@@ -108,7 +111,7 @@ SELECT '  ' || member_name || '  ' || status || '  attended=' || attended_pre_tr
 UPDATE registrations
    SET status = 'no_show', cancel_reason = 'missed mandatory pre-trip meeting'
  WHERE id IN (SELECT r.id FROM registrations r JOIN trips t ON t.id = r.trip_id
-               WHERE t.id = 18 AND t.status = 'open'
+               WHERE t.status = 'open'
                  AND t.pre_trip_meeting_at <= '2026-12-07 09:00:00'
                  AND r.status = 'confirmed' AND r.attended_pre_trip_meeting = 0
                  AND r.confirmed_at <= t.pre_trip_meeting_at);

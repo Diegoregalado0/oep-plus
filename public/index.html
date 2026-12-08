@@ -493,9 +493,10 @@ tr:last-child td { border-bottom: none; }
 
         <fieldset><legend>Pre-trip meeting sweep (rule 5)</legend>
           <p class="hint">Cancels confirmed members who missed a mandatory meeting, then
-            promotes from the waitlist. Seed data has a meeting on 2026-09-10.</p>
+            promotes from the waitlist. Leave the time blank to run it as of now; Point Reyes
+            Coastal Backpacking had its meeting on 2026-12-03.</p>
           <div class="row">
-            <input id="sweepAsOf" type="datetime-local" value="2026-09-11T08:00">
+            <input id="sweepAsOf" type="datetime-local">
             <button id="runSweep">Run sweep</button>
           </div>
           <div id="sweepOut"></div>
@@ -1184,25 +1185,19 @@ function renderReport(kind, data) {
 }
 
 // ------------------------------------------------------------- rule tests
-// The rule tests use the Checkpoint 2 trips, which are dated fall 2026 and so
-// drop off the default "upcoming" list. Look them up across all dates.
-async function tripNamed(name) {
-  return state.trips.find((x) => x.name === name) ||
-    (await api('GET', '/trips?from=2000-01-01', null, { as: { role: 'staff' } })).data
-      .find((x) => x.name === name);
-}
+const tripNamed = (name) => state.trips.find((x) => x.name === name);
 
 const RULE_TESTS = [
-  ['Rule 1', 'Register a 4th person on a full trip (capacity 3)',
+  ['Rule 1', 'Register a 9th person on a full trip (capacity 8)',
    async () => {
-     const t = await tripNamed('Hike Dewey Point');
+     const t = tripNamed('Snowshoe Badger Pass');
      const m = state.members.find((x) => x.name.startsWith('Kofi'));
      return api('POST', '/registrations', { trip_id: t.trip_id, member_id: m.id }, { as: { role: 'staff' } });
-   }, 'expect 201 with status "waitlisted", not a 4th confirmed seat'],
+   }, 'expect 201 with status "waitlisted", not a 9th confirmed seat'],
 
   ['Rule 1', 'Force a waitlisted registration to confirmed on a full trip',
    async () => {
-     const t = await tripNamed('Hike Dewey Point');
+     const t = tripNamed('Snowshoe Badger Pass');
      const { data } = await api('GET', `/trips/${t.trip_id}/roster`, null, { as: { role: 'staff' } });
      const w = data.waitlist?.[0];
      if (!w) return alert('nobody is waitlisted; run the previous test first');
@@ -1211,7 +1206,7 @@ const RULE_TESTS = [
 
   ['Rule 1', 'Cut a trip\'s capacity below its confirmed headcount',
    async () => {
-     const t = await tripNamed('Hike Dewey Point');
+     const t = tripNamed('Snowshoe Badger Pass');
      return api('PATCH', `/trips/${t.trip_id}`, { capacity: 1 }, { as: { role: 'staff' } });
    }, 'expect 409'],
 
@@ -1224,7 +1219,7 @@ const RULE_TESTS = [
 
   ['Rule 2', 'Cancel a confirmed seat and watch the waitlist promote',
    async () => {
-     const t = await tripNamed('Hike Dewey Point');
+     const t = tripNamed('Snowshoe Badger Pass');
      const { data } = await api('GET', `/trips/${t.trip_id}/roster`, null, { as: { role: 'staff' } });
      const seat = data.roster.find((r) => r.status === 'confirmed');
      const next = data.waitlist?.[0];
@@ -1245,27 +1240,27 @@ const RULE_TESTS = [
      return api('POST', `/trips/${t.trip_id}/guides`, { guide_id: g.id }, { as: { role: 'staff' } });
    }, 'expect 409 naming the missing certification'],
 
-  ['Rule 3', 'Assign a guide whose WFR expires mid-trip',
+  ['Rule 3', 'Assign a guide whose WFR expires before the trip ends',
    async () => {
-     const t = await tripNamed('Joshua Tree Stargazing');
-     const g = state.guides.find((x) => x.name.startsWith('Devon'));
+     const t = tripNamed('Death Valley Spring Break Backpacking');
+     const g = state.guides.find((x) => x.name.startsWith('Aisha'));
      return api('POST', `/trips/${t.trip_id}/guides`, { guide_id: g.id }, { as: { role: 'staff' } });
    }, 'expect 409: valid through the trip end date is required'],
 
   ['Rule 3', 'Move a trip past its lead guide\'s expiry date',
    async () => {
-     const t = await tripNamed('Indoor Rock Climbing | Alpine');
+     const t = tripNamed('Pinnacles Rock Climbing');
      return api('PATCH', `/trips/${t.trip_id}`,
        { start_date: '2027-07-01', end_date: '2027-07-02' }, { as: { role: 'staff' } });
    }, 'expect 409'],
 
   ['Rule 4', 'Reserve more tents than are free on overlapping dates',
    async () => {
-     const t = await tripNamed('Intro to Backpacking');
+     const t = tripNamed('Henry Cowell Redwoods Overnight');
      const k = state.equipment.find((x) => x.name === '4-Person Tent');
      return api('POST', `/trips/${t.trip_id}/equipment`,
        { equipment_id: k.equipment_id ?? k.id, quantity: 3 }, { as: { role: 'staff' } });
-   }, 'expect 409: 4 of 6 are committed to the overlapping Camp Yosemite Valley'],
+   }, 'expect 409: 4 of 6 are committed to the overlapping Snowshoe Badger Pass'],
 
   ['Rule 4', 'Write off inventory that is already committed',
    async () => {
@@ -1274,14 +1269,14 @@ const RULE_TESTS = [
        { total_quantity: 3 }, { as: { role: 'staff' } });
    }, 'expect 409'],
 
-  ['Rule 5', 'Run the no-show sweep for the seed meeting (2026-09-10)',
+  ['Rule 5', 'Run the no-show sweep now (Point Reyes met on 2026-12-03)',
    async () => {
      const res = await api('POST', '/admin/process-pre-trip-meetings',
-       { as_of: '2026-09-11T15:00:00Z' }, { as: { role: 'staff' } });
+       {}, { as: { role: 'staff' } });
      alert(`${res.data.no_shows.length} cancelled as no-shows, ${res.data.promotions.length} promoted`);
      loadTrips();
      return res;
-   }, 'expect the non-attender cancelled and the waitlisted member promoted'],
+   }, 'expect the 2 non-attenders cancelled and the 2 waitlisted members promoted'],
 
   ['Roles', 'Member reads another member\'s history',
    async () => api('GET', '/members/2/registrations', null, { as: { role: 'member', id: 1 } }),
@@ -1289,7 +1284,7 @@ const RULE_TESTS = [
 
   ['Roles', 'Guide reads a roster for a trip they are not on',
    async () => {
-     const t = await tripNamed('Indoor Rock Climbing | Alpine');
+     const t = tripNamed('Snowshoe Badger Pass');
      return api('GET', `/trips/${t.trip_id}/roster`, null, { as: { role: 'guide', id: 3 } });
    }, 'expect 403'],
 

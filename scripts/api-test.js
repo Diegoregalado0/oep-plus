@@ -57,9 +57,7 @@ section('health and browsing');
   const h = await call('GET', '/health');
   check('GET /health', h.status === 200 && h.body.ok, JSON.stringify(h.body));
 
-  // The Checkpoint 2 trips the rules are tested on run September to November
-  // 2026, so list from September rather than from today.
-  const trips = await call('GET', '/trips?from=2026-09-01', { as: AS.member(1) });
+  const trips = await call('GET', '/trips', { as: AS.member(1) });
   check('members see only open trips', trips.status === 200 && trips.body.every((t) => t.status === 'open'));
   const draft = trips.body.find((t) => t.name === 'Hike Lembert Dome and Dog Lake');
   check('draft trips hidden from members', draft === undefined);
@@ -67,13 +65,12 @@ section('health and browsing');
   const staffTrips = await call('GET', '/trips?status=draft');
   check('staff can list drafts', staffTrips.status === 200 && staffTrips.body.length === 1);
 
-  ID.halfDome = trips.body.find((t) => t.name === 'Hike Dewey Point').trip_id;
-  ID.sequoia = trips.body.find((t) => t.name === 'Joshua Tree Stargazing').trip_id;
-  ID.clinic = trips.body.find((t) => t.name === 'Camp Yosemite Valley').trip_id;
-  ID.sunset = trips.body.find((t) => t.name === 'Intro to Backpacking').trip_id;
-  ID.monoLake = trips.body.find((t) => t.name === 'Whale Watching Kayak Tour').trip_id;
+  ID.badger = trips.body.find((t) => t.name === 'Snowshoe Badger Pass').trip_id;
+  ID.deathValley = trips.body.find((t) => t.name === 'Death Valley Spring Break Backpacking').trip_id;
+  ID.redwoods = trips.body.find((t) => t.name === 'Henry Cowell Redwoods Overnight').trip_id;
+  ID.pointReyes = trips.body.find((t) => t.name === 'Point Reyes Coastal Backpacking').trip_id;
 
-  const detail = await call('GET', `/trips/${ID.halfDome}`, { as: AS.member(1) });
+  const detail = await call('GET', `/trips/${ID.badger}`, { as: AS.member(1) });
   check('trip detail includes guides and equipment',
     detail.status === 200 && Array.isArray(detail.body.guides) && detail.body.guides.length > 0);
 }
@@ -81,40 +78,40 @@ section('health and browsing');
 // ---------------------------------------------------------------------------
 section('rule 1 -- capacity and automatic waitlisting');
 {
-  const full = await call('GET', `/trips/${ID.halfDome}`);
-  check('Half Dome is full (3/3)', full.body.confirmed === 3 && full.body.is_full === 1);
+  const full = await call('GET', `/trips/${ID.badger}`);
+  check('Badger Pass is full (8/8)', full.body.confirmed === 8 && full.body.is_full === 1);
 
   const kofi = 10;
   const reg = await call('POST', '/registrations',
-    { as: AS.member(kofi), body: { trip_id: ID.halfDome } });
+    { as: AS.member(kofi), body: { trip_id: ID.badger } });
   check('registering for a full trip returns a waitlist spot',
-    reg.status === 201 && reg.body.status === 'waitlisted' && reg.body.waitlist_position === 3,
+    reg.status === 201 && reg.body.status === 'waitlisted' && reg.body.waitlist_position === 4,
     JSON.stringify(reg.body));
   ID.kofiReg = reg.body.id;
 
-  const still = await call('GET', `/trips/${ID.halfDome}`);
-  check('confirmed count did not exceed capacity', still.body.confirmed === 3);
+  const still = await call('GET', `/trips/${ID.badger}`);
+  check('confirmed count did not exceed capacity', still.body.confirmed === 8);
 
   const force = await call('PATCH', `/registrations/${ID.kofiReg}`, { body: { status: 'confirmed' } });
-  check('staff cannot force a 4th confirmed seat',
+  check('staff cannot force a 9th confirmed seat',
     force.status === 409 && force.body.rule_violation === true, JSON.stringify(force.body));
 
-  const shrink = await call('PATCH', `/trips/${ID.halfDome}`, { body: { capacity: 1 } });
+  const shrink = await call('PATCH', `/trips/${ID.badger}`, { body: { capacity: 1 } });
   check('capacity cannot be cut below the confirmed headcount', shrink.status === 409);
 
   const suspended = await call('POST', '/registrations',
-    { body: { trip_id: ID.sequoia, member_id: 3 } });   // Chris Okafor, suspended
+    { body: { trip_id: ID.deathValley, member_id: 3 } });   // Chris Okafor, suspended
   check('a suspended membership is refused', suspended.status === 409);
 
   const dupe = await call('POST', '/registrations',
-    { as: AS.member(kofi), body: { trip_id: ID.halfDome } });
+    { as: AS.member(kofi), body: { trip_id: ID.badger } });
   check('the same member cannot register twice', dupe.status === 409);
 }
 
 // ---------------------------------------------------------------------------
 section('rule 2 -- automatic waitlist promotion');
 {
-  const before = await call('GET', `/trips/${ID.halfDome}/roster`);
+  const before = await call('GET', `/trips/${ID.badger}/roster`);
   const firstConfirmed = before.body.roster.find((r) => r.status === 'confirmed');
   const nextUp = before.body.waitlist[0];
 
@@ -125,8 +122,8 @@ section('rule 2 -- automatic waitlist promotion');
     cancelled.body.promoted_from_waitlist?.id === nextUp.registration_id,
     JSON.stringify(cancelled.body.promoted_from_waitlist));
 
-  const after = await call('GET', `/trips/${ID.halfDome}`);
-  check('the trip is full again', after.body.confirmed === 3);
+  const after = await call('GET', `/trips/${ID.badger}`);
+  check('the trip is full again', after.body.confirmed === 8);
 
   const notMine = await call('DELETE', `/registrations/${ID.kofiReg}`, { as: AS.member(1) });
   check('a member cannot cancel someone else\'s registration', notMine.status === 403);
@@ -135,20 +132,21 @@ section('rule 2 -- automatic waitlist promotion');
 // ---------------------------------------------------------------------------
 section('rule 3 -- guide certification compliance');
 {
-  const sam = 4, devon = 2, maya = 1;
-  const bad = await call('POST', `/trips/${ID.halfDome}/guides`,
+  const sam = 4, aisha = 9, maya = 1;
+  const bad = await call('POST', `/trips/${ID.deathValley}/guides`,
     { body: { guide_id: sam, role: 'assistant' } });
   check('a guide without the required certification is refused',
     bad.status === 409 && /WFR/.test(bad.body.error), JSON.stringify(bad.body));
 
-  const lapsing = await call('POST', `/trips/${ID.sequoia}/guides`,
-    { body: { guide_id: devon, role: 'assistant' } });
-  check('a certification that expires mid-trip is refused', lapsing.status === 409);
+  // Aisha's WFR runs out on 2026-12-30, before the March trip.
+  const lapsing = await call('POST', `/trips/${ID.deathValley}/guides`,
+    { body: { guide_id: aisha, role: 'assistant' } });
+  check('a certification that lapses before the trip ends is refused', lapsing.status === 409);
 
   // A trip with no certification requirement accepts any guide.
   const openTrip = await call('POST', '/trips', {
     body: { name: 'Campus Foothills Evening Walk', destination: 'Merced', difficulty: 'easy',
-            start_date: '2026-10-29', end_date: '2026-10-29', capacity: 15, fee_cents: 0 } });
+            start_date: '2027-01-23', end_date: '2027-01-23', capacity: 15, fee_cents: 0 } });
   check('staff can create a trip', openTrip.status === 201, JSON.stringify(openTrip.body));
   ID.walk = openTrip.body.id;
   const ok = await call('POST', `/trips/${ID.walk}/guides`,
@@ -159,7 +157,7 @@ section('rule 3 -- guide certification compliance');
     { body: { guide_id: maya, role: 'lead' } });
   check('a trip cannot have two lead guides', second.status === 409);
 
-  const move = await call('PATCH', `/trips/${ID.halfDome}`,
+  const move = await call('PATCH', `/trips/${ID.deathValley}`,
     { body: { start_date: '2027-08-01', end_date: '2027-08-01' } });
   check('a trip cannot move past its guides\' certification expiry', move.status === 409);
 
@@ -171,26 +169,28 @@ section('rule 3 -- guide certification compliance');
 // ---------------------------------------------------------------------------
 section('rule 4 -- equipment availability across overlapping trips');
 {
-  const avail = await call('GET', '/equipment?from=2026-10-18&to=2026-10-19');
+  // Snowshoe Badger Pass holds 4 of the 6 tents and 1 of the 2 messengers
+  // on Jan 23-24; Henry Cowell and the new evening walk overlap it.
+  const avail = await call('GET', '/equipment?from=2027-01-23&to=2027-01-24');
   const tent = avail.body.find((e) => e.name === '4-Person Tent');
   check('availability accounts for overlapping trips',
     tent.committed === 4 && tent.available === 2, JSON.stringify(tent));
 
-  const fits = await call('POST', `/trips/${ID.sunset}/equipment`,
+  const fits = await call('POST', `/trips/${ID.redwoods}/equipment`,
     { body: { equipment_id: tent.id, quantity: 2 } });
   check('a checkout within availability succeeds', fits.status === 201);
   ID.tentRow = fits.body.id;
 
-  const tooMany = await call('POST', `/trips/${ID.clinic}/equipment`,
-    { body: { equipment_id: tent.id, quantity: 3 } });
+  const tooMany = await call('POST', `/trips/${ID.walk}/equipment`,
+    { body: { equipment_id: tent.id, quantity: 1 } });
   check('a checkout that would double-book is refused', tooMany.status === 409);
 
   const messenger = avail.body.find((e) => e.name === 'Satellite Messenger');
-  const overlapping = await call('POST', `/trips/${ID.clinic}/equipment`,
-    { body: { equipment_id: messenger.id, quantity: 2 } });
-  check('safety gear cannot be committed twice on overlapping dates',
-    overlapping.status === 201, JSON.stringify(overlapping.body));  // Oct clinic vs Nov trip: no overlap
-  const conflict = await call('POST', `/trips/${ID.sunset}/equipment`,
+  const overlapping = await call('POST', `/trips/${ID.redwoods}/equipment`,
+    { body: { equipment_id: messenger.id, quantity: 1 } });
+  check('the second messenger can go to an overlapping trip',
+    overlapping.status === 201, JSON.stringify(overlapping.body));
+  const conflict = await call('POST', `/trips/${ID.walk}/equipment`,
     { body: { equipment_id: messenger.id, quantity: 1 } });
   check('the third messenger on overlapping dates is refused', conflict.status === 409,
     JSON.stringify(conflict.body));
@@ -209,22 +209,21 @@ section('rule 4 -- equipment availability across overlapping trips');
 // ---------------------------------------------------------------------------
 section('rule 5 -- no-show sweep frees spots and feeds the waitlist');
 {
-  const before = await call('GET', `/trips/${ID.monoLake}/roster`);
-  check('Mono Lake starts full with someone waiting',
-    before.body.roster.filter((r) => r.status === 'confirmed').length === 2 &&
-    before.body.waitlist.length === 1);
-  const waiting = before.body.waitlist[0];
+  // Point Reyes had its meeting on 2026-12-03; two confirmed members missed it.
+  const before = await call('GET', `/trips/${ID.pointReyes}/roster`);
+  check('Point Reyes starts full with two waiting',
+    before.body.roster.filter((r) => r.status === 'confirmed').length === 6 &&
+    before.body.waitlist.length === 2);
+  const waiting = before.body.waitlist.map((w) => w.registration_id);
 
-  const sweep = await call('POST', '/admin/process-pre-trip-meetings',
-    { body: { as_of: '2026-09-11T08:00:00-07:00' } });
-  check('the sweep cancelled the member who missed the meeting',
-    sweep.status === 200 && sweep.body.no_shows.length === 1, JSON.stringify(sweep.body));
-  check('and promoted the waitlisted member',
-    sweep.body.promotions.length === 1 &&
-    sweep.body.promotions[0].registration_id === waiting.registration_id);
+  const sweep = await call('POST', '/admin/process-pre-trip-meetings', { body: {} });
+  check('the sweep cancelled the members who missed the meeting',
+    sweep.status === 200 && sweep.body.no_shows.length === 2 &&
+    sweep.body.no_shows.every((n) => n.trip_id === ID.pointReyes), JSON.stringify(sweep.body));
+  check('and promoted the waitlisted members in order',
+    sweep.body.promotions.map((p) => p.registration_id).join() === waiting.join());
 
-  const again = await call('POST', '/admin/process-pre-trip-meetings',
-    { body: { as_of: '2026-09-12T08:00:00-07:00' } });
+  const again = await call('POST', '/admin/process-pre-trip-meetings', { body: {} });
   check('re-running the sweep does not punish the promoted member',
     again.body.no_shows.length === 0);
 
@@ -246,9 +245,9 @@ section('role-scoped views');
   check('a guide sees their assignments with roster counts',
     myTrips.status === 200 && myTrips.body.length > 0 && 'confirmed' in myTrips.body[0]);
 
-  const roster = await call('GET', `/trips/${ID.halfDome}/roster`, { as: AS.guide(1) });
+  const roster = await call('GET', `/trips/${ID.badger}/roster`, { as: AS.guide(5) });
   check('an assigned guide can read the roster', roster.status === 200);
-  const denied = await call('GET', `/trips/${ID.halfDome}/roster`, { as: AS.guide(3) });
+  const denied = await call('GET', `/trips/${ID.badger}/roster`, { as: AS.guide(3) });
   check('an unassigned guide cannot', denied.status === 403);
 
   const mine = await call('GET', '/me/registrations', { as: AS.member(1) });

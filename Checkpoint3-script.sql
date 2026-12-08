@@ -20,7 +20,10 @@
 --    5 guides, 31 members, 7 equipment items, 15 trips, 25 guide assignments,
 --    40 equipment checkouts and 113 registrations, so the demo has past trips,
 --    upcoming trips, full trips with waitlists, and damaged or lost gear.
--- 4. No table changes. The schema is the Checkpoint 2 schema.
+-- 4. Checkpoint 2 trips 4-9, dated September to November 2026, are closed
+--    out as completed (their waitlisted registrations cancelled and
+--    refunded) so the data is consistent with today, December 2026.
+-- 5. No table changes. The schema is the Checkpoint 2 schema.
 --
 -- Running this file against the Checkpoint 2 database produces the
 -- Checkpoint 3 database (oep.sqlite3).
@@ -798,5 +801,22 @@ INSERT INTO registrations (trip_id, member_id, registered_at, attended_pre_trip_
 -- Robert is OEP staff and comes on the winter trip as a volunteer, so no fee.
 UPDATE registrations SET payment_status = 'waived', amount_paid_cents = 0
  WHERE trip_id = 19 AND member_id = 27;
+
+
+-- The Checkpoint 2 trips 4-9 ran between September and November 2026 but were
+-- still marked open. Close them out so the data matches today: the trip and
+-- its confirmed seats are completed, and anyone still on a waitlist never got
+-- a seat, so their registration is cancelled and refunded.
+UPDATE registrations
+   SET status = 'cancelled',
+       cancelled_at = (SELECT start_date || ' 00:00:00' FROM trips WHERE id = registrations.trip_id),
+       cancel_reason = 'trip ran without a seat opening up',
+       payment_status = 'refunded'
+ WHERE trip_id BETWEEN 4 AND 9 AND status = 'waitlisted';
+
+UPDATE registrations SET status = 'completed'
+ WHERE trip_id BETWEEN 4 AND 9 AND status = 'confirmed';
+
+UPDATE trips SET status = 'completed' WHERE id BETWEEN 4 AND 9 AND status = 'open';
 
 COMMIT;
