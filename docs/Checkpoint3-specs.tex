@@ -1,0 +1,430 @@
+\documentclass[11pt]{article}
+\usepackage[letterpaper,margin=1in]{geometry}
+\usepackage{graphicx,booktabs,longtable,array,pdflscape,etoolbox}
+\AtBeginEnvironment{tabular}{\small}
+\usepackage[hidelinks]{hyperref}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\newcommand{\rel}[1]{\subsection*{#1}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\title{\vspace{-2cm}CSE-111 Checkpoint 3: Final Specifications}
+\author{Diego Regalado \and Cameron Nguyen}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section{Project description}
+
+The UC Merced Outdoor Experience Program runs guided trips for students, faculty
+and staff. Booking currently goes through a generic recreation platform, and the
+program's operating rules are handled by staff by hand: waitlists are drawn
+manually over email, nothing checks that an assigned guide holds a current
+safety certification, and nothing stops the same gear being promised to two
+trips on overlapping dates.
+
+OEP+ replaces that process. The database holds members, guides, certifications,
+trips and equipment, and enforces the program's rules itself, so they hold for
+every client and not just the API. Capacity, waitlist promotion, certification
+compliance and equipment availability are enforced by triggers. The pre-trip
+meeting no-show sweep runs in the application, inside a transaction.
+
+Since Checkpoint 1 the database moved from PostgreSQL to SQLite3 and an
+application was built on top of it. The relations, keys and rules are the same.
+The changes are listed in the next section.
+
+\section{Changes since Checkpoint 1}
+
+\begin{tabular}{L{4.2cm} L{10.0cm}}
+\toprule
+\textbf{Area} & \textbf{Change} \\
+\midrule
+DBMS & PostgreSQL to SQLite3 (single file, oep.sqlite3) \\
+Keys & SERIAL and IDENTITY became INTEGER PRIMARY KEY \\
+Enumerations & ENUM types became TEXT with CHECK ... IN (...) \\
+Timestamps & TIMESTAMPTZ became ISO-8601 TEXT; dates are TEXT \\
+Booleans & BOOLEAN became INTEGER with CHECK IN (0, 1) \\
+Rules & plpgsql functions and triggers became 16 SQLite triggers; the no-show sweep is application code in one transaction \\
+Concurrency & row locks (SELECT ... FOR UPDATE) removed; SQLite allows one writer at a time \\
+Indexes & added trips(status) and registrations(member\_id) \\
+Application & Node.js REST API and a web console, described below \\
+\bottomrule
+\end{tabular}
+
+\section{Entities}
+
+\begin{tabular}{L{5.0cm} L{7.0cm}}
+\toprule
+\textbf{Relation} & \textbf{Represents} \\
+\midrule
+MEMBER & students, faculty and staff who go on trips \\
+GUIDE & trip leaders \\
+CERTIFICATION & catalog of safety certifications \\
+TRIP & a scheduled outing \\
+EQUIPMENT & shared gear inventory \\
+REGISTRATION & MEMBER--TRIP (M:N) \\
+TRIP\_GUIDE & TRIP--GUIDE (M:N) \\
+TRIP\_EQUIPMENT & TRIP--EQUIPMENT (M:N) \\
+GUIDE\_CERTIFICATION & GUIDE--CERTIFICATION (M:N) \\
+\bottomrule
+\end{tabular}
+
+Nine relations: five entities and four associative entities.
+
+\section{Relationships}
+
+\subsection*{Many-to-many}
+
+\begin{tabular}{L{4.4cm} L{4.4cm} L{5.4cm}}
+\toprule
+\textbf{Relationship} & \textbf{Resolved by} & \textbf{Grain} \\
+\midrule
+MEMBER--TRIP & REGISTRATION & one row per member per trip \\
+GUIDE--TRIP & TRIP\_GUIDE & one row per guide per trip \\
+EQUIPMENT--TRIP & TRIP\_EQUIPMENT & one row per item per trip \\
+GUIDE--CERTIFICATION & GUIDE\_CERTIFICATION & one row per guide, certification and issue date \\
+\bottomrule
+\end{tabular}
+
+\subsection*{One-to-many, with referential actions}
+
+\begin{tabular}{L{3.0cm} L{1.0cm} L{4.3cm} L{4.0cm} L{2.0cm}}
+\toprule
+\textbf{Parent} & & \textbf{Child} & \textbf{Foreign key} & \textbf{On delete} \\
+\midrule
+TRIP          & 1:N & REGISTRATION        & trip\_id          & CASCADE \\
+MEMBER        & 1:N & REGISTRATION        & member\_id        & RESTRICT \\
+TRIP          & 1:N & TRIP\_GUIDE         & trip\_id          & CASCADE \\
+GUIDE         & 1:N & TRIP\_GUIDE         & guide\_id         & RESTRICT \\
+TRIP          & 1:N & TRIP\_EQUIPMENT     & trip\_id          & CASCADE \\
+EQUIPMENT     & 1:N & TRIP\_EQUIPMENT     & equipment\_id     & RESTRICT \\
+GUIDE         & 1:N & GUIDE\_CERTIFICATION & guide\_id        & CASCADE \\
+CERTIFICATION & 1:N & GUIDE\_CERTIFICATION & certification\_id & RESTRICT \\
+CERTIFICATION & 1:N & TRIP                & required\_certification\_id & RESTRICT \\
+\bottomrule
+\end{tabular}
+
+Nine foreign keys. Rows belonging to a trip are deleted with it. References to
+people, inventory and catalog rows are restricted, so a record with history
+cannot be deleted. \verb|ON UPDATE| is left at the default (\verb|NO ACTION|);
+primary keys are surrogate and are never updated.
+
+TRIP to CERTIFICATION is optional (0..1): a trip may require no certification.
+
+\section{Relation specifications}
+
+PK primary key, FK foreign key, U unique, NN not null. SQLite has no ENUM,
+DATE or BOOLEAN type, so enumerations are TEXT with a CHECK ... IN list, dates
+and timestamps are ISO-8601 TEXT, and booleans are INTEGER 0 or 1 with a CHECK.
+
+\rel{MEMBER}
+\begin{tabular}{L{4.9cm} L{2.9cm} L{6.3cm}}
+\toprule
+\textbf{Attribute} & \textbf{Type} & \textbf{Constraints} \\
+\midrule
+id & INTEGER & PK (rowid alias) \\
+first\_name & TEXT & NN, CHECK non-blank \\
+last\_name & TEXT & NN, CHECK non-blank \\
+email & TEXT & NN, U, CHECK format \\
+phone & TEXT & \\
+membership\_type & TEXT & NN, CHECK IN (student, faculty, staff, alumni, community) \\
+membership\_status & TEXT & NN, DEFAULT 'active', CHECK IN (active, suspended, expired) \\
+joined\_on & TEXT (YYYY-MM-DD) & NN, DEFAULT date('now') \\
+created\_at & TEXT (ISO-8601) & NN, DEFAULT datetime('now') \\
+\bottomrule
+\end{tabular}
+
+\rel{GUIDE}
+\begin{tabular}{L{4.9cm} L{2.9cm} L{6.3cm}}
+\toprule
+\textbf{Attribute} & \textbf{Type} & \textbf{Constraints} \\
+\midrule
+id & INTEGER & PK (rowid alias) \\
+first\_name & TEXT & NN, CHECK non-blank \\
+last\_name & TEXT & NN, CHECK non-blank \\
+email & TEXT & NN, U \\
+phone & TEXT & \\
+hired\_on & TEXT (YYYY-MM-DD) & NN, DEFAULT date('now') \\
+active & INTEGER & NN, DEFAULT 1, CHECK IN (0, 1) \\
+created\_at & TEXT (ISO-8601) & NN, DEFAULT datetime('now') \\
+\bottomrule
+\end{tabular}
+
+\rel{CERTIFICATION}
+\begin{tabular}{L{4.9cm} L{2.9cm} L{6.3cm}}
+\toprule
+\textbf{Attribute} & \textbf{Type} & \textbf{Constraints} \\
+\midrule
+id & INTEGER & PK (rowid alias) \\
+code & TEXT & NN, U (WFR, CPR, SPI, AVY1) \\
+name & TEXT & NN \\
+issuing\_body & TEXT & \\
+description & TEXT & \\
+validity\_months & INTEGER & CHECK $>0$ \\
+\bottomrule
+\end{tabular}
+
+\rel{TRIP}
+\begin{tabular}{L{4.9cm} L{2.9cm} L{6.3cm}}
+\toprule
+\textbf{Attribute} & \textbf{Type} & \textbf{Constraints} \\
+\midrule
+id & INTEGER & PK (rowid alias) \\
+name & TEXT & NN, CHECK non-blank \\
+destination & TEXT & \\
+description & TEXT & \\
+difficulty & TEXT & NN, CHECK IN (easy, moderate, strenuous) \\
+start\_date & TEXT (YYYY-MM-DD) & NN \\
+end\_date & TEXT (YYYY-MM-DD) & NN, CHECK $\geq$ start\_date \\
+capacity & INTEGER & NN, CHECK $>0$ \\
+fee\_cents & INTEGER & NN, DEFAULT 0, CHECK $\geq 0$ \\
+required\_certification\_id & INTEGER & FK to CERTIFICATION, nullable \\
+pre\_trip\_meeting\_at & TEXT (ISO-8601) & null means no mandatory meeting \\
+meeting\_processed\_at & TEXT (ISO-8601) & set by the no-show sweep \\
+status & TEXT & NN, DEFAULT 'open', CHECK IN (draft, open, cancelled, completed) \\
+created\_at & TEXT (ISO-8601) & NN, DEFAULT datetime('now') \\
+\bottomrule
+\end{tabular}
+
+\rel{EQUIPMENT}
+\begin{tabular}{L{4.9cm} L{2.9cm} L{6.3cm}}
+\toprule
+\textbf{Attribute} & \textbf{Type} & \textbf{Constraints} \\
+\midrule
+id & INTEGER & PK (rowid alias) \\
+name & TEXT & NN, U with category \\
+category & TEXT & NN, U with name \\
+total\_quantity & INTEGER & NN, CHECK $\geq 0$ \\
+condition & TEXT & NN, DEFAULT 'good', CHECK IN (new, good, fair, poor, damaged, lost, retired) \\
+purchased\_on & TEXT (YYYY-MM-DD) & \\
+notes & TEXT & \\
+\bottomrule
+\end{tabular}
+
+\rel{REGISTRATION}
+\begin{tabular}{L{4.9cm} L{2.9cm} L{6.3cm}}
+\toprule
+\textbf{Attribute} & \textbf{Type} & \textbf{Constraints} \\
+\midrule
+id & INTEGER & PK (rowid alias) \\
+trip\_id & INTEGER & NN, FK to TRIP, U with member\_id \\
+member\_id & INTEGER & NN, FK to MEMBER, U with trip\_id \\
+status & TEXT & NN, DEFAULT 'confirmed', CHECK IN (confirmed, waitlisted, cancelled, completed, no\_show) \\
+registered\_at & TEXT (ISO-8601) & NN, DEFAULT datetime('now') \\
+confirmed\_at & TEXT (ISO-8601) & \\
+cancelled\_at & TEXT (ISO-8601) & \\
+cancel\_reason & TEXT & \\
+payment\_status & TEXT & NN, DEFAULT 'paid', CHECK IN (paid, refunded, waived) \\
+amount\_paid\_cents & INTEGER & NN, CHECK $\geq 0$ \\
+attended\_pre\_trip\_meeting & INTEGER & NN, DEFAULT false \\
+\bottomrule
+\end{tabular}
+
+\rel{TRIP\_GUIDE}
+\begin{tabular}{L{4.9cm} L{2.9cm} L{6.3cm}}
+\toprule
+\textbf{Attribute} & \textbf{Type} & \textbf{Constraints} \\
+\midrule
+trip\_id & INTEGER & PK, FK to TRIP \\
+guide\_id & INTEGER & PK, FK to GUIDE \\
+role & TEXT & NN, DEFAULT 'assistant', CHECK IN (lead, assistant, trainee) \\
+assigned\_at & TEXT (ISO-8601) & NN, DEFAULT datetime('now') \\
+\bottomrule
+\end{tabular}
+
+Partial unique index on trip\_id where role = 'lead': at most one lead per trip.
+
+\rel{TRIP\_EQUIPMENT}
+\begin{tabular}{L{4.9cm} L{2.9cm} L{6.3cm}}
+\toprule
+\textbf{Attribute} & \textbf{Type} & \textbf{Constraints} \\
+\midrule
+id & INTEGER & PK (rowid alias) \\
+trip\_id & INTEGER & NN, FK to TRIP, U with equipment\_id \\
+equipment\_id & INTEGER & NN, FK to EQUIPMENT, U with trip\_id \\
+quantity & INTEGER & NN, CHECK $>0$ \\
+checked\_out\_at & TEXT (ISO-8601) & \\
+checked\_in\_at & TEXT (ISO-8601) & CHECK $\geq$ checked\_out\_at \\
+return\_condition & TEXT & CHECK set only once checked in \\
+notes & TEXT & \\
+\bottomrule
+\end{tabular}
+
+\rel{GUIDE\_CERTIFICATION}
+\begin{tabular}{L{4.9cm} L{2.9cm} L{6.3cm}}
+\toprule
+\textbf{Attribute} & \textbf{Type} & \textbf{Constraints} \\
+\midrule
+guide\_id & INTEGER & PK, FK to GUIDE \\
+certification\_id & INTEGER & PK, FK to CERTIFICATION \\
+issued\_on & TEXT (YYYY-MM-DD) & PK \\
+expires\_on & TEXT (YYYY-MM-DD) & NN, CHECK $>$ issued\_on \\
+certificate\_no & TEXT & \\
+\bottomrule
+\end{tabular}
+
+issued\_on is part of the key, so re-certifying adds a row and the validity
+window of each cycle is kept.
+
+\section{Constraint summary}
+
+The CHECK count is higher than in Checkpoint 1 because each ENUM is now a
+CHECK constraint.
+
+\begin{tabular}{L{3.6cm} L{2.2cm} L{8.4cm}}
+\toprule
+\textbf{Constraint type} & \textbf{Count} & \textbf{Example} \\
+\midrule
+PRIMARY KEY & 9 & GUIDE\_CERTIFICATION (guide\_id, certification\_id, issued\_on) \\
+FOREIGN KEY & 9 & REGISTRATION.trip\_id to TRIP, ON DELETE CASCADE \\
+UNIQUE & 6 & REGISTRATION (trip\_id, member\_id) \\
+CHECK & 28 & TRIP end\_date $\geq$ start\_date; status IN ('draft', 'open', 'cancelled', 'completed') \\
+NOT NULL & 52 columns & \\
+DEFAULT & 17 columns & REGISTRATION.payment\_status DEFAULT 'paid' \\
+\bottomrule
+\end{tabular}
+
+\section{Database objects}
+
+\subsection*{Views}
+
+\begin{tabular}{L{5cm} L{9.5cm}}
+\toprule
+\textbf{View} & \textbf{Purpose} \\
+\midrule
+v\_trip\_capacity & capacity, confirmed, spots open, waitlisted, is\_full per trip \\
+v\_waitlist & waitlisted registrations with live position \\
+v\_trip\_roster & registrations joined to member contact details \\
+v\_certification\_expiry & latest cycle per guide, days until expiry, urgency \\
+v\_equipment\_health & times returned, damaged, lost, damage/loss rate \\
+v\_equipment\_commitments & per checkout row, units free during the trip \\
+v\_member\_history & per member counts by status, amount paid, refunded \\
+v\_revenue\_by\_month & trips, seats sold, collected and refunded per month \\
+\bottomrule
+\end{tabular}
+
+\subsection*{Indexes}
+
+\begin{tabular}{L{3.2cm} L{3.6cm} L{7.2cm}}
+\toprule
+\textbf{Index} & \textbf{On} & \textbf{Supports} \\
+\midrule
+reg\_queue & registrations & waitlist order lookup (trip, status, registered\_at) \\
+reg\_member & registrations & member history joins \\
+trips\_status & trips & status filters \\
+trips\_dates & trips & date range overlap search \\
+te\_equipment & trip\_equipment & availability sum per item \\
+gc\_lookup & guide\_certifications & certification validity check \\
+trip\_one\_lead & trip\_guides & partial unique, one lead per trip \\
+\bottomrule
+\end{tabular}
+
+\subsection*{Triggers}
+
+Sixteen SQLite triggers (db/02_rules.sql) enforce four of the five rules; the
+fifth is run by the application. A trigger body is a SELECT or DML
+statement, and a violation calls RAISE(ABORT, message), which rolls the
+statement back. SQLite has no deferrable constraint triggers and no row locks.
+Because it allows one writer at a time, the capacity count and the insert
+cannot interleave.
+
+\begin{tabular}{L{3.8cm} L{10.6cm}}
+\toprule
+\textbf{Rule} & \textbf{Mechanism} \\
+\midrule
+Capacity &
+A trigger on registrations counts confirmed seats and sets status to
+'waitlisted' when the trip is full. A second refuses any transition into
+'confirmed' past capacity. A third refuses cutting capacity below the confirmed
+headcount. \\
+\addlinespace
+Waitlist promotion &
+AFTER UPDATE and AFTER DELETE on registrations: when a confirmed seat is released, the
+longest-waiting waitlisted row is confirmed, ordered by registered\_at. \\
+\addlinespace
+Certification compliance &
+BEFORE INSERT and BEFORE UPDATE on trip\_guides refuse a guide who does not hold the
+trip's required certification valid through the end date. Re-checked when a trip
+changes dates or requirement, and when a certification is shortened or revoked. \\
+\addlinespace
+Equipment availability &
+BEFORE INSERT and BEFORE UPDATE on trip\_equipment compare
+committed quantity over overlapping date ranges against total quantity.
+Re-checked when a trip moves dates and when inventory is reduced. \\
+\addlinespace
+Pre-trip meeting no-show (application code, not a trigger) &
+SQLite has no scheduler, so the sweep is in src/routes/admin.js, endpoint
+process-pre-trip-meetings. In one transaction it flips confirmed non-attendees
+of past meetings to 'no\_show'. That UPDATE fires the promotion triggers above.
+meeting\_processed\_at makes it safe to rerun. Staff run it from the console. \\
+\addlinespace
+Payment &
+The capacity trigger records the trip fee as paid, so registering pays for the
+trip and no unpaid state exists. \\
+\bottomrule
+\end{tabular}
+
+\section{Application layer}
+
+\begin{tabular}{L{4.2cm} L{10.0cm}}
+\toprule
+\textbf{Part} & \textbf{Choice} \\
+\midrule
+Database & SQLite3 file, oep.sqlite3 \\
+Server & Node.js with Express, REST API under /api \\
+Driver & better-sqlite3 \\
+Interface & web console, one HTML page (public/index.html), UC Merced colors \\
+Roles & staff, guide, member, guest, chosen with a role switch in the console \\
+\bottomrule
+\end{tabular}
+
+\subsection*{Safe parameters}
+
+Every query in the API uses bound \verb|?| parameters. User input is passed to
+the driver apart from the SQL text and is never joined into a string. For
+example, registering for a trip runs:
+
+\begin{verbatim}
+db.prepare('INSERT INTO registrations (trip_id, member_id) VALUES (?, ?)')
+  .run(tripId, memberId);
+\end{verbatim}
+
+The API only decides who may call an endpoint. Capacity, waitlisting,
+certification and equipment decisions are made by the triggers, and a rejected
+statement comes back to the console as an error (409). Cancelling is a DELETE
+request that keeps the row with status cancelled, which fires waitlist promotion.
+
+\subsection*{Endpoints by role}
+
+\begin{tabular}{L{3.0cm} L{3.0cm} L{8.2cm}}
+\toprule
+\textbf{Role} & \textbf{Resource} & \textbf{Actions} \\
+\midrule
+Guest & trips & list open trips and trip details \\
+Member & registrations & register, cancel, view own registrations \\
+Guide & trips, roster & view assigned trips and their roster \\
+Staff & trips & create, update, cancel, complete \\
+Staff & guides, equipment & assign and remove guides and gear; check gear out and in \\
+Staff & members, certifications & create and update; add guide certifications \\
+Staff & reports & trip capacity, certification expiry, equipment health, member history, revenue \\
+Staff & admin & process pre-trip meetings \\
+\bottomrule
+\end{tabular}
+
+\subsection*{Demo data}
+
+The database is populated by db/04_seed.sql with completed past trips and
+upcoming trips that exercise each rule, and the eight views report on it.
+
+\begin{landscape}
+\section{ER diagram}
+\vspace{-4pt}
+\includegraphics[width=\linewidth,height=0.86\textheight,keepaspectratio]{er-cp3.png}
+
+\section{Use case diagram}
+\vspace{-4pt}
+\includegraphics[page=2,width=\linewidth,height=0.86\textheight,keepaspectratio]{OEP-diagrams.pdf}
+\end{landscape}
+
+\end{document}

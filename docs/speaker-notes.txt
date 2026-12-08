@@ -1,0 +1,141 @@
+================================================================================
+OEP+  |  CSE-111 CHECKPOINT 1  |  SPEAKER NOTES, SLIDES 5 TO 10
+Diego Regalado, Cameron Nguyen
+================================================================================
+
+
+--------------------------------------------------------------------------------
+SLIDE 5   RELATIONS                                                      [0:45]
+--------------------------------------------------------------------------------
+
+Do not read the table out loud. Pick these three.
+
+  "A few worth pointing out.
+
+   CERTIFICATION is a reusable catalog, so 'Wilderness First Responder'
+   exists once and many guides point at it.
+
+   GUIDE_CERTIFICATION has the issue date in the primary key, not just
+   guide and certification. That keeps re-certification history instead
+   of overwriting it when someone renews.
+
+   TRIP's required certification is a nullable foreign key, because an
+   easy day hike does not require one."
+
+
+--------------------------------------------------------------------------------
+SLIDE 6   CONSTRAINTS AND REFERENTIAL INTEGRITY                          [0:40]
+--------------------------------------------------------------------------------
+
+  "Nine primary keys, nine foreign keys, six unique constraints,
+   seventeen checks.
+
+   The referential actions split along one line: cascade from a thing
+   that owns its children, restrict on anything a record points at.
+   Delete a trip and its registrations go with it. You cannot delete a
+   member who has a registration history, or a piece of equipment that
+   has been checked out, or a certification a guide holds."
+
+
+--------------------------------------------------------------------------------
+SLIDE 7   RULES ENFORCED BY THE DATABASE                                 [1:30]
+--------------------------------------------------------------------------------
+
+Strongest slide. Take the time. Five rules, all in triggers.
+
+  "Capacity. A BEFORE INSERT trigger locks the trip row, counts
+   confirmed registrations, and if the trip is full it writes the row as
+   waitlisted instead of rejecting it. The row lock is what makes two
+   people registering for the last seat at the same moment safe. A
+   separate constraint trigger re-asserts that confirmed never exceeds
+   capacity, so even a direct UPDATE cannot oversell a trip.
+
+   Waitlist promotion. When a confirmed seat is released, by
+   cancellation or no-show, an AFTER trigger promotes the longest-waiting
+   person automatically. Nobody runs a query to pick the next person.
+
+   Certification compliance. A guide cannot be assigned to a trip whose
+   required certification they do not hold, and it has to be valid
+   through the trip's end date, not just the start date. That also works
+   in reverse: you cannot move a trip's dates or shorten a certification
+   in a way that invalidates a roster that already exists.
+
+   Equipment. Before a checkout is allowed, the committed quantity is
+   summed across every trip whose dates overlap. You cannot promise six
+   tents to two trips the same weekend if you only own six.
+
+   Pre-trip meeting. Once a mandatory meeting has passed, confirmed
+   members who did not attend become no_show, which releases their seat,
+   which feeds the promotion rule."
+
+
+--------------------------------------------------------------------------------
+SLIDE 8   VIEWS, INDEXES, TRIGGERS                                       [0:40]
+--------------------------------------------------------------------------------
+
+  "Eight views for the reporting the staff actually asked for: capacity
+   and spots open per trip, certifications coming up for expiry,
+   equipment damage and loss rates, revenue by month.
+
+   Five indexes, chosen for the queries we run. One of them is a partial
+   unique index that enforces at most one lead guide per trip, so that
+   rule costs no trigger at all."
+
+The partial index is the clever bit. Say it.
+
+
+--------------------------------------------------------------------------------
+SLIDE 9   USE CASE DIAGRAM                                               [0:50]
+--------------------------------------------------------------------------------
+
+  "Four actors, with generalization: a Member is a Guest, a Guide is a
+   Member, Staff is a Guide. So each one inherits everything below it.
+
+   Guests browse open trips. Members register, cancel and view their own
+   registrations. Guides view the roster, and only for trips they are
+   assigned to, which is the constraint noted there. Staff assign
+   guides, reserve gear, run the meeting sweep and view reports."
+
+
+--------------------------------------------------------------------------------
+SLIDE 10   CHECKPOINT 2                                                  [0:25]
+--------------------------------------------------------------------------------
+
+  "For Checkpoint 2: seed data that exercises every rule, including a
+   rejected case for each one, and at least thirty SQL statements across
+   the workload categories. We have joins, grouping, aggregates and
+   subqueries already. Still to write are the set operations, HAVING,
+   and the quantified comparisons."
+
+Then stop and take questions.
+
+
+================================================================================
+LIKELY TA QUESTIONS
+================================================================================
+
+Q.  Why triggers instead of application logic?
+A.  The rule survives a new client. The API is not the only way into the
+    database.
+
+Q.  Is a trigger not hard to debug?
+A.  05_rule_demo.sql demonstrates each rule and each rejection.
+    Run it with: npm run demo:rules
+
+Q.  Why nine relations and not six?
+A.  Four of them are associative entities carrying attributes on the
+    relationship. Collapsing any of them would lose data.
+
+Q.  How do you handle two people registering for the last seat?
+A.  SELECT ... FOR UPDATE on the trip row inside the trigger, so the
+    count and the insert are serialized.
+
+Q.  What if the no-show sweep never runs?
+A.  meeting_processed_at on the trip records that it has, so the sweep
+    is idempotent and can be run late.
+
+
+================================================================================
+TIMING   slides 5 to 10 total 4:30, leaving 2:30 for slides 1 to 4
+         7 min presentation, 1 min setup, 2 min Q and A
+================================================================================

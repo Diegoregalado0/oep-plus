@@ -1,0 +1,246 @@
+================================================================================
+OEP+  |  CSE-111 CHECKPOINT 3  |  SPEAKER NOTES
+Diego Regalado, Cameron Nguyen
+10 min slot: 1 min setup, 2 min talk, 5 min demo, 2 min Q and A
+================================================================================
+
+Before class: npm start, open the web console, role switch on Staff, browser
+zoom so the back row can read it. Reset oep.sqlite3 from the checkpoint copy.
+
+
+================================================================================
+PART 1   TALK, 7 SLIDES                                            [2:00 total]
+================================================================================
+
+--------------------------------------------------------------------------------
+SLIDE 1   TITLE                                                          [0:05]
+--------------------------------------------------------------------------------
+
+DIEGO:
+  "We are Diego and Cameron. This is OEP+, for the UC Merced Outdoor
+   Experience Program."
+
+
+--------------------------------------------------------------------------------
+SLIDE 2   THE PROBLEM AND THE SYSTEM                                     [0:25]
+--------------------------------------------------------------------------------
+
+DIEGO:
+  "OEP books trips on a generic platform, and the program's rules are
+   done by hand. Waitlists go out over email, nobody checks that a guide
+   is certified, and gear can be promised to two trips."
+
+CAMERON:
+  "OEP+ is one database for members, guides, certifications, trips and
+   gear. Five entities and four tables that link them. Members register,
+   staff assign guides and reserve gear, and everyone gets reports."
+
+
+--------------------------------------------------------------------------------
+SLIDE 3   ER DIAGRAM                                                     [0:15]
+--------------------------------------------------------------------------------
+
+CAMERON:
+  "Registration links members to trips. Trip guide and trip equipment do
+   the same for guides and gear. A trip can require one certification,
+   and guides hold certifications with an issue and expiry date."
+
+Point at REGISTRATION and TRIP. Do not walk every box.
+
+
+--------------------------------------------------------------------------------
+SLIDE 4   IMPLEMENTATION AND SAFE INPUTS                                 [0:30]
+--------------------------------------------------------------------------------
+
+DIEGO:
+  "The database is a SQLite3 file. The app is Node with Express, and
+   better-sqlite3 talks to the database. The interface is a web console
+   with a role switch for staff, guide, member and guest."
+
+CAMERON:
+  "Every query uses bound question mark parameters. This insert is what
+   the register button runs. The values are sent apart from the SQL
+   text, so a name or id typed into a form can never become SQL."
+
+
+--------------------------------------------------------------------------------
+SLIDE 5   FIVE BUSINESS RULES                                            [0:35]
+--------------------------------------------------------------------------------
+
+DIEGO:
+  "Four rules live in triggers, not in the app. Capacity: a full trip
+   turns a new registration into a waitlist entry. Waitlist promotion: a
+   cancel or no-show confirms the longest-waiting member."
+
+CAMERON:
+  "Certification: a guide needs the required certification valid through
+   the end of the trip. Equipment: gear cannot be booked twice on
+   overlapping trips. Those four are among sixteen triggers. The fifth
+   rule, the pre-trip meeting, is app code in one transaction, because
+   SQLite has no scheduler: a missed meeting becomes a no-show and the
+   seat is freed. Eight views do the reporting."
+
+
+--------------------------------------------------------------------------------
+SLIDE 6   DEMO OUTLINE                                                   [0:05]
+--------------------------------------------------------------------------------
+
+DIEGO:
+  "Here is what we will do. Switching to the app."
+
+Slide 7 (thanks) stays for the end. Total: 0:05 + 0:25 + 0:15 + 0:30
++ 0:35 + 0:05 = 1:55, 0:05 spare for the switch to the browser.
+
+
+================================================================================
+PART 2   DEMO SCRIPT                                               [5:00 total]
+================================================================================
+
+Upcoming data used (the Sep to Nov trips are completed):
+  Trip 19  Snowshoe Badger Pass, 8 of 8, waitlist Jacob Huang, Olivia Reyes,
+           Noah Williams
+  Trip 18  Point Reyes, meeting was Dec 3, Kevin Duong (35) and Samantha
+           Ortega (36) missed it, Lily Chen (38) and Omar Farouk (39) waitlisted
+  Trip 23  Death Valley, requires WFR; guide Luis Ramirez (6) has no WFR
+  Trip 20  Henry Cowell; 4-Person Tent (item 1) has 4 of 6 booked Jan 23-24
+
+--------------------------------------------------------------------------------
+STEP 1   Capacity and waitlists                                          [0:35]
+--------------------------------------------------------------------------------
+Role: Staff.  Click: Dashboard tab, "Capacity and waitlists".
+SQL features: VIEW (v_trip_capacity, v_waitlist), JOIN, aggregation (COUNT).
+
+DIEGO:
+  "I am staff. The dashboard shows each trip's capacity, confirmed seats
+   and waitlist. Snowshoe Badger Pass is 8 of 8 with three people
+   waiting. This is a view over registrations joined to trips, so
+   nobody writes the count by hand."
+
+
+--------------------------------------------------------------------------------
+STEP 2   Member joins a full trip's waitlist                            [0:45]
+--------------------------------------------------------------------------------
+Role: Member, blopez (member 2).  Click: Trips tab, Snowshoe Badger Pass,
+button "Join waitlist".
+SQL features: INSERT (registrations), trigger (capacity), VIEW (v_waitlist).
+
+CAMERON:
+  "Now I am a member, blopez. The Trips tab shows seats and waitlisted
+   columns, and the button says Join waitlist because the trip is full.
+   One INSERT. The capacity trigger sees no seats and sets the status to
+   waitlisted. She is position 4, behind the three already waiting. The
+   position comes from the waitlist view."
+
+
+--------------------------------------------------------------------------------
+STEP 3   Cancel promotes the waitlist                                   [0:45]
+--------------------------------------------------------------------------------
+Role: Member, Mateo Rivera (member 19), confirmed on Badger Pass.  Click: My trips, "Cancel".
+Then Staff, Dashboard, "Capacity and waitlists".
+SQL features: DELETE request (row kept, status cancelled), UPDATE (by the
+promotion trigger), VIEW.
+
+DIEGO:
+  "A confirmed member cancels. The console sends a DELETE request, but
+   the row is kept with status cancelled. That fires the promotion
+   trigger, which confirms the longest-waiting person, Jacob Huang.
+   Back on the dashboard the trip is still 8 of 8 and the waitlist is
+   one shorter. Nobody ran a query to pick Jacob."
+
+
+--------------------------------------------------------------------------------
+STEP 4   Uncertified guide is rejected                                  [0:40]
+--------------------------------------------------------------------------------
+Role: Staff.  Click: Staff tools, "Assign a guide to a trip", guide Luis
+Ramirez, trip 23 Death Valley, "Assign".
+SQL features: INSERT (trip_guides), trigger with subquery over
+guide_certifications, error (409).
+
+CAMERON:
+  "Death Valley requires Wilderness First Responder. Luis Ramirez has no
+   WFR. I click Assign and the database rejects it. The API returns a 409
+   with the trigger's message. The rule is in the database, so it holds
+   for any client."
+
+
+--------------------------------------------------------------------------------
+STEP 5   Gear is double-booked                                          [0:40]
+--------------------------------------------------------------------------------
+Role: Staff.  Click: Staff tools, "Gear in and out", "Load commitments".
+Then reserve 3 of 4-Person Tent for Henry Cowell (trip 20).
+SQL features: VIEW (v_equipment_commitments), INSERT (trip_equipment),
+aggregation (SUM of quantity over overlapping dates), trigger.
+
+DIEGO:
+  "The commitments view shows 4 of 6 tents are booked January 23 and 24.
+   I ask for 3 more for Henry Cowell. 4 plus 3 is 7, over our 6, so the
+   trigger refuses it. It sums the quantity over every trip with
+   overlapping dates."
+
+If time allows: "check in" on one row, answer the condition prompt with
+damaged, then Dashboard, equipment health (UPDATE, aggregation).
+
+
+--------------------------------------------------------------------------------
+STEP 6   Pre-trip meeting sweep                                         [0:45]
+--------------------------------------------------------------------------------
+Role: Staff.  Click: Staff tools, "Pre-trip meeting sweep (rule 5)", leave
+the time blank (means now), "Run sweep".
+SQL features: UPDATE (confirmed to no_show), trigger chain (promotion),
+transaction, JOIN (registrations to trips).
+
+CAMERON:
+  "Point Reyes held its meeting on December 3. Kevin Duong and Samantha
+   Ortega did not attend. The sweep is app code in one transaction: it
+   joins registrations to trips, marks the two as no-shows, and the
+   promotion trigger confirms Lily Chen and Omar Farouk from the
+   waitlist. This one is not a trigger because SQLite has no scheduler."
+
+
+--------------------------------------------------------------------------------
+STEP 7   Revenue and member history                                     [0:30]
+--------------------------------------------------------------------------------
+Role: Staff.  Click: Dashboard tab, report filter buttons, revenue, then
+member history.
+SQL features: VIEW (v_revenue_by_month, v_member_history), aggregation
+(SUM, COUNT, GROUP BY month), JOIN.
+
+DIEGO:
+  "Last, money and people. Revenue by month sums collected and refunded
+   and counts seats sold. Member history counts each member's trips by
+   status. The cancel and the promotions we just did are in the totals.
+   Thank you. Questions?"
+
+Switch to slide 7. Demo total: 0:35 + 0:45 + 0:45 + 0:40 + 0:40 + 0:45
++ 0:30 = 5:00. Skip the optional gear check-in in Step 5.
+
+
+================================================================================
+LIKELY TA QUESTIONS
+================================================================================
+
+Q.  Why triggers instead of application logic?
+A.  The rule holds for any client. The API is not the only way into the
+    database.
+
+Q.  How do you stop SQL injection?
+A.  Every query uses bound ? parameters in better-sqlite3. No SQL is
+    built by joining strings.
+
+Q.  Did anything change from Checkpoint 1?
+A.  Postgres moved to SQLite3. ENUMs became TEXT with CHECK, timestamps
+    became ISO text, and the plpgsql functions became SQLite triggers.
+
+Q.  What about two people taking the last seat?
+A.  SQLite allows one writer at a time, so the count and the insert in
+    the trigger cannot interleave.
+
+Q.  What if the no-show sweep never runs?
+A.  meeting_processed_at records that it ran, so it is safe to run late
+    or twice. It is app code in one transaction, not a trigger.
+
+
+================================================================================
+TIMING   talk 2:00, demo 5:00 (trim as noted)
+         1 min setup, 2 min Q and A
+================================================================================
