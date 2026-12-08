@@ -20,7 +20,7 @@ export function createApp() {
   app.use(express.static(fileURLToPath(new URL('../public', import.meta.url))));
 
   app.get('/health', wrap(async (_req, res) => {
-    const { rows } = await query('SELECT count(*)::int AS trips FROM trips');
+    const { rows } = await query('SELECT count(*) AS trips FROM trips');
     res.json({ ok: true, trips: rows[0].trips });
   }));
 

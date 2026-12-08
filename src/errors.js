@@ -26,8 +26,7 @@ export function errorHandler(err, _req, res, _next) {
       error: err.message,
       // A rule rejection is the database talking, so say which rule spoke.
       rule_violation: status === 409,
-      detail: err.detail,
-      constraint: err.constraint,
+      code: err.code,
     });
   }
   console.error(err);

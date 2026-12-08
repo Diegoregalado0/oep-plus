@@ -16,7 +16,7 @@ router.post('/', requireRole('staff'), wrap(async (req, res) => {
   const b = req.body;
   const { rows } = await query(
     `INSERT INTO members (first_name, last_name, email, phone, membership_type, membership_status)
-     VALUES ($1,$2,$3,$4,$5,COALESCE($6::membership_status,'active'))
+     VALUES (?1,?2,?3,?4,?5,COALESCE(?6,'active'))
      RETURNING id, first_name, last_name, email, membership_type, membership_status, joined_on`,
     [b.first_name, b.last_name, b.email, b.phone ?? null, b.membership_type, b.membership_status ?? null]);
   res.status(201).json(rows[0]);
@@ -27,8 +27,8 @@ router.patch('/:id', requireRole('staff'), wrap(async (req, res) => {
   const keys = Object.keys(req.body).filter((k) => allowed.includes(k));
   if (!keys.length) throw badRequest(`editable fields: ${allowed.join(', ')}`);
   const { rows } = await query(
-    `UPDATE members SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')}
-      WHERE id = $1 RETURNING id, first_name, last_name, email, membership_type, membership_status`,
+    `UPDATE members SET ${keys.map((k, i) => `${k} = ?${i + 2}`).join(', ')}
+      WHERE id = ?1 RETURNING id, first_name, last_name, email, membership_type, membership_status`,
     [req.params.id, ...keys.map((k) => req.body[k])]);
   if (!rows.length) throw notFound(`member ${req.params.id} not found`);
   res.json(rows[0]);
@@ -47,8 +47,8 @@ router.get('/:id/registrations', wrap(async (req, res) => {
               r.amount_paid_cents, r.attended_pre_trip_meeting, r.registered_at,
               (SELECT position FROM v_waitlist w WHERE w.registration_id = r.id) AS waitlist_position
          FROM registrations r JOIN trips t ON t.id = r.trip_id
-        WHERE r.member_id = $1 ORDER BY t.start_date DESC`, [id]),
-    query('SELECT * FROM v_member_history WHERE member_id = $1', [id]),
+        WHERE r.member_id = ?1 ORDER BY t.start_date DESC`, [id]),
+    query('SELECT * FROM v_member_history WHERE member_id = ?1', [id]),
   ]);
   if (!summary.length) throw notFound(`member ${id} not found`);
   res.json({ member: summary[0], registrations: regs });

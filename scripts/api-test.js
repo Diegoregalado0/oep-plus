@@ -1,18 +1,27 @@
-// End-to-end API test. Resets the database, starts the API in-process, and
-// exercises the role model plus every rule in section 5 over HTTP.
+// End-to-end API test. Builds a fresh copy of the database, starts the API
+// in-process against it, and exercises the role model plus every rule in
+// section 5 over HTTP. oep.sqlite3 itself is not touched.
 //   npm test
 import { execFileSync } from 'node:child_process';
-import { createApp } from '../src/app.js';
-import { close } from '../src/db.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('..', import.meta.url).pathname;
-console.log('resetting database...');
+const root = fileURLToPath(new URL('..', import.meta.url));
+const scratch = mkdtempSync(join(tmpdir(), 'oep-test-'));
+process.env.OEP_DB = join(scratch, 'oep.sqlite3');
+console.log('building test database...');
 try {
-  execFileSync('./scripts/reset-db.sh', { cwd: root, stdio: 'pipe' });
+  execFileSync('./scripts/reset-db.sh', [process.env.OEP_DB], { cwd: root, stdio: 'pipe' });
 } catch (err) {
   console.error(err.stderr?.toString() || err.message);
   process.exit(1);
 }
+
+// Imported after OEP_DB is set, since db.js opens the file on load.
+const { createApp } = await import('../src/app.js');
+const { close } = await import('../src/db.js');
 
 const server = createApp().listen(0);
 const base = `http://localhost:${server.address().port}`;
@@ -48,7 +57,9 @@ section('health and browsing');
   const h = await call('GET', '/health');
   check('GET /health', h.status === 200 && h.body.ok, JSON.stringify(h.body));
 
-  const trips = await call('GET', '/trips', { as: AS.member(1) });
+  // The Checkpoint 2 trips the rules are tested on run September to November
+  // 2026, so list from September rather than from today.
+  const trips = await call('GET', '/trips?from=2026-09-01', { as: AS.member(1) });
   check('members see only open trips', trips.status === 200 && trips.body.every((t) => t.status === 'open'));
   const draft = trips.body.find((t) => t.name === 'Hike Lembert Dome and Dog Lake');
   check('draft trips hidden from members', draft === undefined);
@@ -71,7 +82,7 @@ section('health and browsing');
 section('rule 1 -- capacity and automatic waitlisting');
 {
   const full = await call('GET', `/trips/${ID.halfDome}`);
-  check('Half Dome is full (3/3)', full.body.confirmed === 3 && full.body.is_full === true);
+  check('Half Dome is full (3/3)', full.body.confirmed === 3 && full.body.is_full === 1);
 
   const kofi = 10;
   const reg = await call('POST', '/registrations',
@@ -285,5 +296,6 @@ section('reporting');
 
 console.log(`\n${passed} passed, ${failed} failed`);
 server.close();
-await close();
+close();
+rmSync(scratch, { recursive: true, force: true });
 process.exit(failed ? 1 : 0);
