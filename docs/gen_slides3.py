@@ -152,5 +152,9 @@ q = tf.add_paragraph()
 q.text = "Diego Regalado, Cameron Nguyen"
 q.font.size, q.font.color.rgb = Pt(18), GREY
 
+cp = prs.core_properties
+cp.author = cp.last_modified_by = "Diego Regalado"
+cp.title = "OEP+ Checkpoint 3"
+cp.comments = ""
 prs.save("Checkpoint3-slides.pptx")
 print("slides:", len(prs.slides))
